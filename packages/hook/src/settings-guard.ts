@@ -152,6 +152,13 @@ class State {
     const p = parseSettingsBytes(bytes);
     return p.ok ? { sha: sha256(bytes), value: p.value } : "unsafe";
   }
+  /** The approved bytes themselves (for restore-settings), or null. */
+  approvedBytes(k: string): Buffer | null {
+    const r = readState(path.join(this.dir("approved"), `${k}.json`));
+    if (r.kind !== "ok" || typeof r.value["content"] !== "string") return null;
+    const bytes = Buffer.from(r.value["content"], "base64");
+    return parseSettingsBytes(bytes).ok ? bytes : null;
+  }
   approve(k: string, file: string, bytes: Buffer | null): void {
     if (bytes === null) removeState(path.join(this.dir("approved"), `${k}.json`));
     else writeState(this.dir("approved"), `${k}.json`, { v: 1, path: file, content: bytes.toString("base64"), at: new Date(Date.now()).toISOString() });
@@ -448,4 +455,73 @@ export function confirmSettings(env: HookEnv, projectRoot: string, read: FileRea
     n++;
   }
   return n;
+}
+
+// ── For the CLI (Step 3): it runs only after the user confirmed in a real terminal ──────────
+
+export interface SettingsReview { scope: SettingsScope; path: string; changedKeys: string[]; reasons: string[]; blockedEarlier: boolean }
+
+/** The settings changes waiting for review for a session in `projectRoot` (what confirm-settings lists). `unsafe`: review state that can't be trusted. */
+export function listSettingsReviews(env: HookEnv, projectRoot: string): { reviews: SettingsReview[]; unsafe: boolean } {
+  const st = new State(env.glassboxHome);
+  const reviews: SettingsReview[] = [];
+  let unsafe = dirState(st.root) === "unsafe" || dirState(st.dir("review")) === "unsafe";
+  if (unsafe) return { reviews, unsafe };
+  for (const f of settingsFiles(env, projectRoot)) {
+    const r = readState(path.join(st.dir("review"), `${fileKey(env, f.path)}.json`));
+    if (r.kind === "missing") continue;
+    if (r.kind === "unsafe") { unsafe = true; continue; }
+    const strs = (x: unknown) => (Array.isArray(x) ? x.filter((y): y is string => typeof y === "string").slice(0, 50) : []);
+    reviews.push({ scope: f.scope, path: f.path, changedKeys: strs(r.value["changedKeys"]), reasons: strs(r.value["reasons"]), blockedEarlier: r.value["blockedEarlier"] === true });
+  }
+  return { reviews, unsafe };
+}
+
+/** Does this settings file have an approved snapshot (trusted)? */
+export function hasSettingsSnapshot(env: HookEnv, file: string): boolean {
+  const a = new State(env.glassboxHome).approved(fileKey(env, file));
+  return a !== null && a !== "unsafe";
+}
+
+/** The approved bytes of a settings file, or null if there is no trusted snapshot. */
+export function approvedSettingsBytes(env: HookEnv, file: string): Buffer | null {
+  return new State(env.glassboxHome).approvedBytes(fileKey(env, file));
+}
+
+/**
+ * Approve the current content of every settings file a session in `projectRoot` loads: the first
+ * snapshot (install / doctor) and confirm-settings. A file that can't be read is left as it is.
+ * Returns the files approved.
+ */
+export function approveCurrentSettings(env: HookEnv, projectRoot: string, read: FileReader = readSettingsFile): SettingsFile[] {
+  const st = new State(env.glassboxHome);
+  const done: SettingsFile[] = [];
+  for (const f of settingsFiles(env, projectRoot)) {
+    const cur = readFile(read, f.path);
+    if (cur.kind === "unreadable") continue;
+    if (cur.kind === "ok" && !parseSettingsBytes(cur.bytes).ok) continue;
+    const k = fileKey(env, f.path);
+    st.approve(k, f.path, cur.kind === "ok" ? cur.bytes : null);
+    st.setSeen(k, statKey(f.path));
+    done.push(f);
+  }
+  return done;
+}
+
+/**
+ * Approve a settings file only if it still holds exactly `shown` (the bytes the user saw before
+ * confirming; null = the file didn't exist). A file that changed meanwhile is not approved: the
+ * user would be approving something they never saw.
+ */
+export function approveIfUnchanged(env: HookEnv, file: string, shown: Buffer | null, read: FileReader = readSettingsFile): "approved" | "changed" | "unreadable" {
+  const cur = readFile(read, file);
+  if (cur.kind === "unreadable") return "unreadable";
+  const now = cur.kind === "ok" ? cur.bytes : null;
+  if ((now === null) !== (shown === null) || (now !== null && shown !== null && !now.equals(shown))) return "changed";
+  if (now !== null && !parseSettingsBytes(now).ok) return "unreadable";
+  const st = new State(env.glassboxHome);
+  const k = fileKey(env, file);
+  st.approve(k, file, now);
+  st.setSeen(k, statKey(file));
+  return "approved";
 }
