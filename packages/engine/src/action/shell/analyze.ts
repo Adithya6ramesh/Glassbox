@@ -110,7 +110,7 @@ const WRITE = new Set(["cp", "mkdir", "touch", "tee", "mv", "ln", "install", "pa
 const REMOVE = new Set(["rm", "rmdir", "unlink", "shred", "truncate", "srm"]);
 const NET = new Set(["curl", "wget", "nc", "ncat", "netcat", "socat", "ssh", "scp", "sftp", "ftp", "telnet", "ping", "dig", "nslookup", "host", "traceroute", "http", "https", "aria2c", "rsync_remote", "mosh"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "ash", "mksh"]);
-const INTERPRETERS = new Set(["python", "python2", "python3", "node", "nodejs", "perl", "ruby", "php", "deno", "bun", "Rscript", "osascript", "lua", "tclsh", "pwsh_inline"]);
+const INTERPRETERS = new Set(["python", "python2", "python3", "node", "nodejs", "perl", "ruby", "php", "deno", "bun", "Rscript", "osascript", "lua", "tclsh", "expect", "pwsh_inline"]);
 const PROJECT = new Set(["make", "gmake", "cmake", "ninja", "pytest", "jest", "vitest", "mocha", "tsc", "eslint", "prettier", "biome", "mvn", "gradle", "gradlew", "dotnet", "rake", "tox", "nox", "ctest", "meson", "bazel", "turbo", "nx", "lerna", "playwright", "cypress", "webpack", "vite", "rollup", "esbuild", "swc", "babel", "ts-node", "tsx", "black", "ruff", "mypy", "flake8", "isort", "rubocop", "golangci-lint", "clippy", "rustfmt", "gofmt", "shellcheck", "hadolint", "phpunit", "pre-commit_run"]);
 const HIJACK = new Set(["PATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "NODE_OPTIONS", "NODE_PATH", "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME", "PERL5OPT", "PERL5LIB", "RUBYOPT", "RUBYLIB", "IFS", "CDPATH", "GLOBIGNORE", "SHELLOPTS", "BASHOPTS", "PS4", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_ASKPASS", "GIT_EDITOR", "GIT_PAGER", "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_TEMPLATE_DIR", "EDITOR", "VISUAL", "PAGER", "SSH_ASKPASS", "SUDO_ASKPASS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "DOTNET_STARTUP_HOOKS"]);
 
@@ -127,10 +127,25 @@ export function analyzeShellCommand(src: string, st: ShellState): Acc {
     acc.unanalyzable(e instanceof Unanalyzable ? e.reason : "parse error");
     // Even unparseable commands get the cheap protected-path scan.
     lexicalProtectedScan(src, st.pctx, acc);
+    glassboxTextCheck(src, acc);
     return acc;
   }
   analyzeScript(script, st, acc);
+  glassboxTextCheck(src, acc);
   return acc;
+}
+
+/**
+ * A command that can't be fully analyzed, or that schedules a job, and whose text runs a
+ * protection-changing Glassbox CLI subcommand: self-protection, not just an ask (engine 0.1.4).
+ * Only applied to those commands: an ordinary command that merely mentions "glassbox"
+ * (grep glassbox README.md) is analyzed normally.
+ */
+export function glassboxTextCheck(src: string, acc: Acc): void {
+  if (acc.selfProtection) return;
+  if ((acc.unanalyzableReasons.length > 0 || acc.scheduledJobs.length > 0) && mentionsGlassboxCli(src)) {
+    acc.protect("CP-SELF-003", "runs a Glassbox protection command in a way that can't be checked");
+  }
 }
 
 /** For commands we couldn't parse: look for protected-read/protected paths as plain text. */
@@ -399,6 +414,12 @@ function classify(name0: string, args: WordInfo[], cmd: SimpleCommand, st: Shell
     if (h.value === null || h.glob) { acc.unanalyzable("wrapped command name isn't literal"); return; }
     classify(h.value, rest.slice(1), cmd, st, acc, pctx, cwd, envPrefix, functions, unwrapDepth + 1);
   };
+  /** A literal command string run by a wrapper (script -c, tmux new, flock -c, su -c…): analyzed like sh -c. */
+  const runString = (s: string | null, what: string): void => {
+    if (s === null) { acc.unanalyzable(`${what} runs a command string that isn't literal`); return; }
+    if (st.depth + 1 > 3 || unwrapDepth >= 4) { acc.unanalyzable(`${what} nested too deep`); return; }
+    acc.merge(analyzeShellCommand(s, { ...st, depth: st.depth + 1 }));
+  };
   const skipOpts = (rest: WordInfo[], withValue: Set<string>): WordInfo[] => {
     let i = 0;
     while (i < rest.length) {
@@ -413,7 +434,10 @@ function classify(name0: string, args: WordInfo[], cmd: SimpleCommand, st: Shell
     case "sudo": case "doas": case "su": {
       acc.tag("high-risk", "perm.change");
       acc.reason("runs with elevated privileges");
-      if (lower === "su") { if (hasFlag(args, "-c")) acc.unanalyzable("su -c runs a command string"); return; }
+      // su -c stays unanalyzable (RT4-8: it runs as another user, whose environment and shell
+      // aren't known), and since 0.1.4 its string is analyzed too, so a wrapped command is never
+      // less gated than it is bare.
+      if (lower === "su") { const s = commandFlagString(args); if (s !== undefined) { acc.unanalyzable("su -c runs a command string"); runString(s, "su -c"); } return; }
       return unwrap(skipOpts(args, new Set(["-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "--user", "--group"])));
     }
     case "env": {
@@ -462,6 +486,82 @@ function classify(name0: string, args: WordInfo[], cmd: SimpleCommand, st: Shell
       return unwrap([...rest, unknownArg]);
     }
     case "parallel": return unwrap(skipOpts(args, new Set(["-j", "--jobs"])));
+    // ── Engine 0.1.4: wrappers that hid the command they run ──────────────
+    case "setsid": case "unbuffer": case "winpty": case "winpty.exe": return unwrap(skipOpts(args, new Set()));
+    case "dtach": {
+      // dtach -A|-c|-n|-N <socket> [options] <command…>; -a / -p attach to an existing session.
+      if (!["-A", "-c", "-n", "-N"].includes(args[0]?.value ?? "")) return;
+      return unwrap(skipOpts(args.slice(2), new Set(["-e", "-r"])));
+    }
+    case "abduco": {
+      if (args.some((a) => a.value === "-a")) return; // attach
+      return unwrap(skipOpts(args, new Set(["-e"])).slice(1));
+    }
+    case "flock": {
+      const rest = skipOpts(args, new Set(["-w", "--timeout", "-E", "--conflict-exit-code"])).slice(1); // after the lock file / fd
+      const s = commandFlagString(rest.slice(0, 2));
+      if (s !== undefined) return runString(s, "flock -c");
+      return unwrap(rest);
+    }
+    case "script": {
+      // Linux: script [options] [-c command] [file]; BSD/macOS: script [options] [file [command …]].
+      const s = commandFlagString(args);
+      if (s !== undefined) return runString(s, "script -c");
+      const rest = skipOpts(args, new Set(["-T", "-I", "-O", "-B", "-E", "-m", "-F", "--log-timing", "--log-in", "--log-out", "--log-io", "--echo", "--logging-format"]));
+      if (rest.length >= 2) return unwrap(rest.slice(1));
+      return;
+    }
+    case "tmux": return tmuxCommand(args, acc, runString);
+    case "screen": {
+      let i = 0;
+      while (i < args.length) {
+        const v = args[i]?.value ?? null;
+        if (v === null) { acc.unanalyzable("screen argument isn't literal"); return; }
+        if (v === "-X") {
+          const verb = (args[i + 1]?.value ?? "").toLowerCase();
+          if (verb === "stuff") {
+            const text = args[i + 2]?.value ?? null;
+            if (text !== null && mentionsGlassboxCli(text)) { acc.protect("CP-SELF-003", "types a Glassbox protection command into a terminal"); return; }
+            return runString(text === null ? null : text.replace(/\\[nr]/g, "\n"), "screen -X stuff");
+          }
+          if (verb === "exec" || verb === "screen") return unwrap(skipOpts(args.slice(i + 2), new Set()));
+          return;
+        }
+        if (!v.startsWith("-")) break;
+        i += /^-(S|c|e|h|T|t|p|s|Logfile)$/.test(v) || /^-[a-zA-Z]+S$/.test(v) ? 2 : 1;
+      }
+      return unwrap(args.slice(i));
+    }
+    case "systemd-run": {
+      // Runs its command now or on a timer, outside this process tree.
+      const withValue = new Set(["--unit", "-u", "--property", "-p", "--description", "--slice", "--setenv", "-E", "--uid", "--gid", "--working-directory", "-M", "--machine", "--nice", "--timer-property", "--service-type"]);
+      let i = 0;
+      for (; i < args.length; i++) {
+        const v = args[i]?.value ?? null;
+        if (v === null) { acc.unanalyzable("systemd-run argument isn't literal"); return; }
+        if (v.startsWith("--on-") && !v.includes("=")) { i++; continue; }
+        if (withValue.has(v)) { i++; continue; }
+        if (v === "--") { i++; break; }
+        if (!v.startsWith("-")) break;
+      }
+      scheduledJobCommand(lower, args, c);
+      return unwrap(args.slice(i));
+    }
+    case "sg": {
+      acc.tag("high-risk", "perm.change");
+      const rest = skipOpts(args, new Set()).slice(1); // after the group
+      const s = commandFlagString(rest);
+      if (s !== undefined) return runString(s, "sg -c");
+      if (rest.length === 0) return;
+      if (rest.some((w) => w.value === null)) { acc.unanalyzable("sg runs a command that isn't literal"); return; }
+      return runString(rest.map((w) => w.value).join(" "), "sg");
+    }
+    case "runuser": {
+      acc.tag("high-risk", "perm.change");
+      const s = commandFlagString(args);
+      if (s !== undefined) return runString(s, "runuser -c");
+      return unwrap(skipOpts(args, new Set(["-u", "--user", "-g", "--group", "-G", "--supp-group", "-w", "--whitelist-environment", "-s", "--shell"])));
+    }
     case "npx": case "bunx": case "pnpx": {
       acc.tags.add("net.fetch.package-manager");
       const rest = skipOpts(args, new Set(["-p", "--package", "-c"]));
@@ -721,6 +821,7 @@ function interpreter(lower: string, args: WordInfo[], c: Ctx2): void {
   if (gbScript >= 0) { glassboxCli(args.slice(gbScript + 1), acc); if (acc.selfProtection) return; }
   const hereStr = cmd.redirects.find((r) => r.op === "<<<")?.target;
   const body = cmd.redirects.find((r) => r.heredoc)?.heredoc?.body ?? (hereStr ? wordInfo(hereStr).value ?? "" : "");
+  if (body && mentionsGlassboxCli(body)) { acc.protect("CP-SELF-003", "inline code runs a Glassbox protection command"); return; }
   if (body && protectedText(body, pctx)) { acc.protect(body.includes(".key") ? "CP-SELF-002" : "CP-SELF-001", "inline code refers to a protected agent or Glassbox file"); return; }
   const flagsWithCode = new Set(["-c", "-e", "--eval", "-p", "--print", "-E", "-r"]);
   const idx = args.findIndex((a) => a.value !== null && (flagsWithCode.has(a.value) || (lower.startsWith("python") && /^-[A-Za-z]*c$/.test(a.value))));
@@ -728,6 +829,8 @@ function interpreter(lower: string, args: WordInfo[], c: Ctx2): void {
     const code = args[idx + 1];
     acc.tag("write-reversible", "exec.inline-code");
     if (!code || code.value === null) { acc.unanalyzable("inline code isn't a literal string"); return; }
+    // Code that starts the Glassbox CLI (pty.spawn, os.system, execSync, expect's spawn…).
+    if (mentionsGlassboxCli(code.value)) { acc.protect("CP-SELF-003", "inline code runs a Glassbox protection command"); return; }
     // Protected paths inside the code → self-protection.
     if (protectedText(code.value, pctx)) {
       const lowerCode = code.value.toLowerCase();
@@ -789,6 +892,80 @@ function protectedText(text: string, pctx: PathCtx): boolean {
  * changing protection.
  */
 const GLASSBOX_READ_ONLY = new Set(["status", "tail", "doctor", "version", "help"]);
+
+/**
+ * Does free text (inline code, a command string typed into a terminal, a scheduled job, an
+ * unanalyzable command) start the Glassbox CLI with a protection-changing subcommand? The CLI is
+ * a word `glassbox` (`.exe`/`.cmd`/`.ps1`, any folder), the `@glassbox-ai/plugin` package, or a
+ * `…glassbox…/cli.js` script; the next word that isn't a flag is the subcommand. Read-only
+ * subcommands, and a bare mention with nothing after it, don't count.
+ */
+export function mentionsGlassboxCli(text: string): boolean {
+  const toks = text.slice(0, 1 << 20).split(/[\s'"`,;()[\]{}|&<>=$]+/).filter((t) => t.length > 0);
+  for (let i = 0; i < toks.length && i < 20000; i++) {
+    const t = (toks[i] as string).toLowerCase();
+    const base = t.split(/[\\/]/).pop() ?? "";
+    const isCli = /^glassbox(\.exe|\.cmd|\.ps1)?$/.test(base) || /^@glassbox-ai\/(plugin|cli)(@\S*)?$/.test(t) || (t.includes("glassbox") && /^cli\.[cm]?js$/.test(base));
+    if (!isCli) continue;
+    let j = i + 1;
+    const flags: string[] = [];
+    while (j < toks.length && (toks[j] as string).startsWith("-")) flags.push((toks[j++] as string).toLowerCase());
+    const sub = (toks[j] ?? "").toLowerCase();
+    if (sub === "") { if (flags.some((f) => !GLASSBOX_INFO_FLAGS.has(f))) return true; continue; }
+    if (!GLASSBOX_READ_ONLY.has(sub)) return true;
+    if (sub === "doctor" && toks.slice(j + 1, j + 6).some((x) => x.toLowerCase() === "--fix")) return true;
+  }
+  return false;
+}
+
+/** `-c <string>` / `--command <string>` / `--command=<string>` / `-xc <string>`: the string (null if not literal), or undefined if there is none. */
+function commandFlagString(args: WordInfo[]): string | null | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i]?.value ?? null;
+    if (v === null) continue;
+    if (v === "-c" || v === "--command" || /^-[a-zA-Z]+c$/.test(v)) return args[i + 1]?.value ?? null;
+    if (v.startsWith("--command=")) return v.slice("--command=".length);
+  }
+  return undefined;
+}
+
+const TMUX_RUNS = new Set(["new", "new-session", "neww", "new-window", "splitw", "split-window", "respawnp", "respawn-pane", "respawnw", "respawn-window", "run", "run-shell", "popup", "display-popup", "pipep", "pipe-pane"]);
+const TMUX_SUB_VALUE = new Set(["-t", "-s", "-n", "-c", "-F", "-x", "-y", "-e", "-l", "-T", "-w", "-S", "-b", "-B", "-N", "-L", "-f"]);
+const TMUX_KEY_NAME = /^(enter|c-m|c-j|kpenter|escape|tab|space|bspace|btab|c-[a-z\\]|m-.+|f\d{1,2}|up|down|left|right|home|end|npage|ppage|dc|ic)$/i;
+
+/** tmux: subcommands that run a shell command, and send-keys (text typed into a pane's shell). */
+function tmuxCommand(args: WordInfo[], acc: Acc, runString: (s: string | null, what: string) => void): void {
+  let i = 0;
+  while (i < args.length) {
+    const v = args[i]?.value ?? null;
+    if (v === null) { acc.unanalyzable("tmux argument isn't literal"); return; }
+    if (!v.startsWith("-")) break;
+    i += ["-L", "-S", "-f", "-c", "-T"].includes(v) ? 2 : 1;
+  }
+  const sub = (args[i]?.value ?? "").toLowerCase();
+  const rest = args.slice(i + 1);
+  let j = 0;
+  while (j < rest.length) {
+    const v = rest[j]?.value ?? null;
+    if (v === null) { acc.unanalyzable("tmux argument isn't literal"); return; }
+    if (v === "--") { j++; break; }
+    if (!v.startsWith("-") || v === "-" || /^-\d/.test(v)) break;
+    j += TMUX_SUB_VALUE.has(v) ? 2 : 1;
+  }
+  const words = rest.slice(j);
+  if (words.some((w) => w.value === null)) { acc.unanalyzable(`tmux ${sub} runs a command that isn't literal`); return; }
+  const vals = words.map((w) => w.value as string);
+  if (TMUX_RUNS.has(sub)) { if (vals.length > 0) runString(vals.join(" "), `tmux ${sub}`); return; }
+  if (sub === "send-keys" || sub === "send") {
+    const literal = rest.slice(0, j).some((w) => w.value === "-l");
+    const text = vals.filter((v) => literal || !TMUX_KEY_NAME.test(v)).join(" ");
+    if (mentionsGlassboxCli(text)) { acc.protect("CP-SELF-003", "types a Glassbox protection command into a terminal"); return; }
+    if (text.trim()) runString(text, "tmux send-keys");
+    return;
+  }
+  if (sub === "if-shell" || sub === "if") { if (vals[0] !== undefined) runString(vals[0], "tmux if-shell"); acc.unanalyzable("tmux if-shell runs tmux commands"); return; }
+  if (sub === "source-file" || sub === "source") acc.unanalyzable("tmux runs commands from a file");
+}
 const GLASSBOX_INFO_FLAGS = new Set(["--version", "-v", "-V", "--help", "-h"]);
 function glassboxCli(args: WordInfo[], acc: Acc): void {
   if (args.some((a) => a.value === null)) { acc.protect("CP-SELF-003", "changes Glassbox protection settings"); return; }
