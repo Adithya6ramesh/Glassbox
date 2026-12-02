@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkOwnerOnly, currentUserSid, makeOwnerOnly } from "../src/acl.js";
+import { checkOwnerOnly, currentUserName, currentUserSid, icaclsEntries, makeOwnerOnly } from "../src/acl.js";
 
 const win = process.platform === "win32";
 const fresh = () => {
@@ -33,13 +33,27 @@ describe("owner-only permissions", () => {
     execFileSync(path.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "icacls.exe"), [d, "/grant", "*S-1-1-0:(OI)(CI)R", "/q"]);
     const bad = checkOwnerOnly(d);
     expect(bad.ownerOnly).toBe(false);
-    expect(bad.problems.join(" ")).toContain("S-1-1-0");
+    expect(bad.problems.join(" ")).toMatch(/Everyone|S-1-1-0/);
     makeOwnerOnly(d);
     expect(checkOwnerOnly(d).ownerOnly).toBe(true);
   }, 120_000);
 
-  it.runIf(win)("the SID is read for the current user (not the name, so localized Windows works)", () => {
+  it.runIf(win)("the SID and the name are read for the current user", () => {
     expect(currentUserSid()).toMatch(/^S-1-5-/);
+    expect(currentUserName().length).toBeGreaterThan(0);
+  });
+
+  it("icacls output is parsed strictly: unexpected output means 'couldn't be read', never 'owner-only'", () => {
+    const W = path.win32;
+    const NL = String.fromCharCode(13, 10);
+    const dir = W.join("C:", "Users", "u", ".glassbox");
+    const me = W.join("HOST", "u");
+    const sys = W.join("NT AUTHORITY", "SYSTEM");
+    const good = [`${dir} ${me}:(OI)(CI)(F)`, "", "Successfully processed 1 files; Failed processing 0 files"].join(NL);
+    expect(icaclsEntries(dir, good)).toEqual([{ name: me, flags: "(OI)(CI)(F)" }]);
+    const inherited = [`${dir} ${sys}:(I)(OI)(CI)(F)`, `      ${me}:(I)(OI)(CI)(F)`, ""].join(NL);
+    expect(icaclsEntries(dir, inherited)?.map((e) => e.name)).toEqual([sys, me]);
+    for (const junk of ["", "Access is denied.", `${W.join("C:", "other")} ${me}:(F)`]) expect(icaclsEntries(dir, junk), junk).toBeNull();
   });
 
   it.runIf(!win)("RT-CLI-19 (POSIX): a link inside ~/.glassbox is reported and never followed or chmod-ed", () => {
