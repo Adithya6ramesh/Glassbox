@@ -6,6 +6,8 @@
 //   sessions/<sid>/signals.jsonl   engine session signals, append-only
 //   sessions/<sid>/pending/<id>    one open decision per tool call, closed by a later event
 //   sessions/<sid>/root.json       the folder the session started in (project settings)
+//   sessions/<sid>/grants.json     `glassbox allow --session` grants (written by the CLI; deleted at SessionEnd)
+//   last-approved.json             the last ask the user approved (for `glassbox allow --last`)
 //   settings/…                     settings snapshots and strict mode (settings-guard.ts)
 //   spool/<ts>-<pid>-<rand>.jsonl  events for the uploader, written whole then renamed
 //   spool/dropped.json             how many events were dropped because the spool was full
@@ -21,7 +23,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { SessionSignal } from "@glassbox-ai/engine";
+import * as v from "valibot";
+import { ACTION_TAGS, type SessionGrant, type SessionSignal } from "@glassbox-ai/engine";
 import { isPlainRecord } from "@glassbox-ai/protocol";
 
 const MAX_SIGNALS = 500;
@@ -317,6 +320,47 @@ export class Store {
     fs.appendFileSync(file, JSON.stringify(entry) + "\n", { mode: 0o600 });
   }
 
+  /** This session's grants (written by the CLI). Missing, unsafe or invalid → none (nothing is lifted). */
+  readGrants(sessionId: string): SessionGrant[] {
+    const text = this.readSmall(path.join(this.sessionDir(sessionId), "grants.json"));
+    if (text === null) return [];
+    try {
+      const r = v.safeParse(GrantsSchema, JSON.parse(text));
+      return r.success ? r.output : [];
+    } catch {
+      return [];
+    }
+  }
+
+  removeGrants(sessionId: string): void {
+    const file = path.join(this.sessionDir(sessionId), "grants.json");
+    try {
+      if (fs.lstatSync(file).isFile()) fs.unlinkSync(file);
+    } catch {
+      // none
+    }
+  }
+
+  /** Record the last ask the user approved (metadata only, the same summary the event carries). */
+  writeLastApproved(rec: LastApproved): void {
+    this.ensureDir(this.home);
+    const file = path.join(this.home, "last-approved.json");
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(rec), { flag: "wx", mode: 0o600 });
+    fs.renameSync(tmp, file);
+  }
+
+  readLastApproved(): LastApproved | null {
+    const text = this.readSmall(path.join(this.home, "last-approved.json"));
+    if (text === null) return null;
+    try {
+      const r = v.safeParse(LastApprovedSchema, JSON.parse(text));
+      return r.success ? r.output : null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * The folder the session started in (Claude Code loads project settings from there), and the
    * session's id, mode and project for the uploader's heartbeat (meta.json: no content).
@@ -413,6 +457,31 @@ export class Store {
     }
     return removed;
   }
+}
+
+const GrantsSchema = v.pipe(v.array(v.object({
+  sessionId: v.pipe(v.string(), v.minLength(1), v.maxLength(256)),
+  serverId: v.pipe(v.string(), v.minLength(1), v.maxLength(128)),
+  toolName: v.pipe(v.string(), v.minLength(1), v.maxLength(256)),
+  actionTag: v.picklist(ACTION_TAGS),
+  createdAt: v.pipe(v.string(), v.maxLength(64)),
+})), v.maxLength(200));
+
+const LastApprovedSchema = v.object({
+  sessionId: v.pipe(v.string(), v.minLength(1), v.maxLength(256)),
+  projectIdHash: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/)),
+  projectLabel: v.pipe(v.string(), v.maxLength(64)),
+  serverId: v.pipe(v.string(), v.minLength(1), v.maxLength(128)),
+  toolName: v.pipe(v.string(), v.minLength(1), v.maxLength(256)),
+  actionTags: v.pipe(v.array(v.picklist(ACTION_TAGS)), v.maxLength(64)),
+  summary: v.record(v.string(), v.unknown()),
+  at: v.pipe(v.string(), v.maxLength(64)),
+});
+export type LastApproved = v.InferOutput<typeof LastApprovedSchema>;
+
+/** The last approved ask in a Glassbox folder, or null (for the CLI's `allow --last`). */
+export function readLastApproved(glassboxHome: string): LastApproved | null {
+  return new Store(glassboxHome).readLastApproved();
 }
 
 function parsePending(text: string): PendingDecision | null {

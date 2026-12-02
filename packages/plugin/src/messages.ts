@@ -1,103 +1,214 @@
-// Every message the glassbox CLI shows, in one place (DRAFT wording, Phase 2 Step 3, for the
-// owner's approval). Plain words; one idea per sentence; say what happens and what to do next.
-// Anything taken from a settings file is escaped before it gets here (see display.ts).
+// Every message the glassbox CLI shows, in one place (Phase 2 Step 3; wording for owner review).
+// Rules (owner, 2026-12-02): plain English; say what happened, why, and the one command or action
+// to take; no jargon, no blame; never a secret or a full path. File names arrive already shortened
+// (~/… or ./…, see display.ts); values from settings files arrive masked and escaped.
+
+const run = (cmd: string) => `Run:  ${cmd}`;
 
 export const messages = {
-  // ── The second lock (human.ts) ──
+  // ── The confirmation step for commands that change protection (human.ts) ──
   noTerminal: (cmd: string) =>
-    `glassbox ${cmd} has to be run by you, in a terminal window.\n` +
-    `It can't be run by Claude Code, from a script, or with its input piped from a file.\n` +
-    `Open a terminal and run:  glassbox ${cmd}\n`,
+    `This command has to be run by you, in your own terminal window. Claude Code, scripts and piped input can't run it, so that only a person can change Glassbox's protection.\n` +
+    `Open a terminal window and run:  glassbox ${cmd}\n`,
   insideAgent: (cmd: string) =>
-    `glassbox ${cmd} was started from inside Claude Code (or another coding agent).\n` +
-    `It has to be run by you in a separate terminal window, not by the agent and not with Claude Code's ! command.\n` +
-    `Open a new terminal window and run:  glassbox ${cmd}\n`,
+    `This command was started from inside Claude Code or another coding assistant, so Glassbox stopped it. Only you can change Glassbox's protection, from a separate terminal window.\n` +
+    `Open a new terminal window (not Claude Code's ! command) and run:  glassbox ${cmd}\n`,
   processCheckFailed: (cmd: string) =>
-    `Glassbox couldn't check what started glassbox ${cmd}, so it stopped without changing anything.\n` +
-    `Run it from a normal terminal window. If this keeps happening, run:  glassbox doctor\n`,
+    `Glassbox couldn't check what started this command, so it stopped without changing anything.\n` +
+    `Open a new terminal window and run:  glassbox ${cmd}   If it happens again, run:  glassbox doctor\n`,
   codePrompt: (code: string, attempt: number) =>
-    (attempt === 0 ? `To confirm, type this code and press Enter:  ${code}\n` : `That doesn't match. Type the code again:  ${code}\n`) + `> `,
-  wrongCode: () => `The code didn't match, so nothing was changed.\n`,
+    (attempt === 0 ? `To confirm, type this code and press Enter:  ${code}\n` : `That code doesn't match. Type it again:  ${code}\n`) + `> `,
+  wrongCode: () => `The code didn't match, so nothing was changed. Run the command again to get a new code.\n`,
 
   // ── confirm-settings ──
-  reviewNothing: () => `No settings changes are waiting for your review. Glassbox isn't in strict mode.\n`,
+  reviewNothing: () => `No settings changes are waiting for you. Glassbox is working normally.\n`,
   reviewIntro: (n: number) =>
-    `${n === 1 ? "A Claude Code settings file has" : `${n} Claude Code settings files have`} changed in a way that needs your review.\n` +
-    `Until you decide, Glassbox asks you before every action that isn't read-only.\n`,
-  reviewFile: (scope: string, file: string) => `\n${scope} settings: ${file}\n`,
-  reviewChanged: (keys: string) => `  Changed: ${keys}\n`,
-  reviewBlockedEarlier: () => `  Glassbox blocked this change while a session was running. It is loaded now.\n`,
+    `${n === 1 ? "One of your Claude Code settings files has" : `${n} of your Claude Code settings files have`} changed in a way that could weaken your protection.\n` +
+    `Until you decide, Glassbox asks you before Claude does anything other than reading files and searching.\n`,
+  reviewFile: (scope: string, file: string) => `\n${scope} settings (${file})\n`,
+  reviewChanged: (keys: string) => `  What changed: ${keys}\n`,
+  reviewBlockedEarlier: () => `  Glassbox stopped this change while Claude Code was running, but it stayed in the file and was loaded later.\n`,
   reviewAdvice: () =>
-    `\nIf you made these changes yourself and want to keep them, confirm them now.\n` +
-    `If you didn't make them, don't confirm. Instead run  glassbox restore-settings  to put back the version you approved last.\n`,
-  reviewConfirmed: (n: number) => `Confirmed. Glassbox saved ${n === 1 ? "this file" : "these files"} as approved and stopped asking about ${n === 1 ? "it" : "them"}.\n`,
-  changedWhileConfirming: (file: string) => `${file} changed while you were confirming, so it was not approved or overwritten. Run the command again to see the new version.
-`,
-  reviewUnsafe: () => `Glassbox's own record of pending reviews can't be trusted (it was changed by someone else). Run  glassbox doctor --fix  first.\n`,
+    `\nIf you made these changes and want to keep them, confirm below.\n` +
+    `If you didn't, don't confirm. ${run("glassbox restore-settings")}   (it undoes them)\n`,
+  reviewConfirmed: (n: number) => `Confirmed. Glassbox now treats ${n === 1 ? "this file" : "these files"} as your normal settings and has stopped asking.\n`,
+  changedWhileConfirming: (file: string) => `${file} changed while you were confirming, so Glassbox didn't save or overwrite it. Run the command again to see the latest version.\n`,
+  reviewUnsafe: () => `Glassbox's list of changes to review was altered by something other than Glassbox, so it can't be trusted. ${run("glassbox doctor --fix")}\n`,
 
   // ── restore-settings ──
-  restoreNoSnapshot: (file: string) => `There's no approved version of ${file} to put back.\n`,
+  restoreNoSnapshot: (file: string) => `Glassbox has no approved version of ${file}, so there is nothing to put back. To approve the file as it is now, ${run("glassbox doctor --fix").toLowerCase()}\n`,
   restoreSame: (file: string) => `${file} already matches the version you approved. Nothing to do.\n`,
-  restoreIntro: (file: string) => `This puts back the last version of ${file} that you approved.\nThese changes will be undone:\n`,
-  restoreDone: (file: string) => `Restored ${file}. Claude Code picks up the change straight away.\n`,
-  restorePick: (files: string) => `More than one settings file differs from its approved version. Say which one:\n${files}`,
+  restoreIntro: (file: string) => `This puts back the version of ${file} you approved last. These changes will be undone:\n`,
+  restoreDone: (file: string) => `Restored ${file}. Claude Code uses it straight away.\n`,
+  restorePick: (first: string, list: string) =>
+    `More than one settings file has changed. Run the command again with the one to restore, for example:  glassbox restore-settings ${first}\nChanged files:\n${list}`,
 
-  // ── First-run security summary (install, doctor) ──
-  summaryIntro: () =>
-    `Before Glassbox starts, check the security-relevant parts of your Claude Code settings.\n` +
-    `What you approve now becomes your normal settings. Glassbox will ask you about later changes.\n`,
-  summaryNothing: () => `Nothing security-relevant was found in your settings.\n`,
-  summaryLevel: (scope: string, file: string) => `\n${scope} settings: ${file}\n`,
+  // ── Settings check (install, doctor --fix) ──
+  summaryIntro: () => `Please check the settings below before Glassbox starts. Glassbox will treat what you approve as normal, and ask you about later changes.\n`,
+  summaryNothing: () => `  Nothing here affects your protection.\n`,
+  summaryLevel: (scope: string, file: string) => `\n${scope} settings (${file})\n`,
   summaryItem: (label: string, value: string) => `  ${label}: ${value}\n`,
   summaryDangerNote: () =>
-    `\nItems marked ! can run commands, change what Claude is allowed to do, or turn protection off.\n` +
-    `If you don't recognise one, don't approve: remove it from the file first, then run  glassbox doctor  again.\n`,
-  summaryApproved: () => `Approved. Glassbox will check later changes to these settings against this version.\n`,
+    `\nItems marked ! can run programs, let Claude act without asking, or switch protection off.\n` +
+    `If you don't recognise one, don't approve. Remove it from the file first, then ${run("glassbox doctor --fix").toLowerCase()}\n`,
+  summaryApproved: () => `Approved. Glassbox will compare later changes with these settings.\n`,
   summaryNotApproved: () =>
-    `Not approved. Until you approve your settings, Glassbox asks you before every action that isn't read-only\n` +
-    `whenever a settings file holds one of the items marked !.\n`,
+    `Not approved, so nothing was saved. While a settings file contains an item marked !, Glassbox asks you before Claude does anything other than reading files and searching.\n`,
+  unreadableSettings: () => `This file isn't valid settings, so Claude Code may not use it either. Fix or remove it`,
 
   // ── install ──
-  installPlan: (dir: string) =>
+  installPlan: () =>
     `glassbox install will:\n` +
-    `  - create ~/.glassbox, readable only by you\n` +
-    `  - install the Glassbox plugin for Claude Code from ${dir}, for all your projects\n` +
-    `  - turn off automatic updates for it (it updates only when you choose)\n` +
+    `  - create a private folder for Glassbox (~/.glassbox) that only you can open\n` +
+    `  - add the Glassbox plugin to Claude Code, for all your projects\n` +
+    `  - stop the plugin from updating by itself, so it changes only when you update it\n` +
     `  - save your current settings as approved, after you check them below\n`,
-  installSettingsMoved: () => `Your user settings changed in other ways during install, so they weren't approved. Run  glassbox doctor --fix  to check and approve them.\n`,
-  installStep: (text: string) => `- ${text}\n`,
-  installDone: () => `Glassbox is installed. It checks every Claude Code session from now on.\n`,
-  installNeedsClaude: (min: string) => `Glassbox needs Claude Code ${min} or later. Update Claude Code, then run glassbox install again.\n`,
-  installFailed: (what: string) => `Install stopped: ${what}. Nothing else was changed.\n`,
-  autoUpdateOff: () => `Turned off automatic updates for the Glassbox plugin. Update it only on purpose, with  npm install -g @glassbox-ai/plugin.\n`,
+  installFolderDone: () => `- Created your private Glassbox folder.\n`,
+  installPluginDone: () => `- Added the Glassbox plugin to Claude Code.\n`,
+  installSettingsMoved: () => `Your Claude Code settings changed in other ways while Glassbox was installing, so Glassbox didn't approve them. ${run("glassbox doctor --fix")}\n`,
+  installSettingsUnreadable: () => `Your Claude Code settings file (~/.claude/settings.json) isn't valid JSON, so Glassbox can't add itself safely. Fix the file, then ${run("glassbox install").toLowerCase()}\n`,
+  installDone: () => `Glassbox is installed. It checks what Claude does in every session from now on.\n`,
+  installNeedsClaude: (min: string) => `Glassbox needs Claude Code ${min} or newer, which can block an action if Glassbox's check stops working. Update Claude Code, then ${run("glassbox install").toLowerCase()}\n`,
+  installFailed: () => `Claude Code couldn't add the Glassbox plugin, so the install stopped. Nothing else was changed. ${run("glassbox doctor")}\n`,
+  autoUpdateOff: () => `- Turned off automatic updates for the Glassbox plugin. To update it later, run:  npm install -g @glassbox-ai/plugin\n`,
   hardenedIntro: (file: string) =>
-    `Hardened install: an administrator locks Glassbox on for this computer with Claude Code's managed settings.\n` +
-    `Glassbox never asks for administrator rights itself. The settings file is ready at:\n  ${file}\n` +
-    `It turns the Glassbox plugin on so that no user or project setting can turn it off, loads it from a folder only an administrator can change, and keeps automatic updates off.\n\n`,
+    `An administrator can lock Glassbox on for everyone on this computer, so that no user or project setting can switch it off.\n` +
+    `Glassbox never asks for administrator rights itself: you run the steps below. The settings file they install is ready at ${file}.\n\n`,
   hardenedNotes: () =>
-    `\nNot included yet: allowManagedHooksOnly (it would also block other hooks). Claude Code's documentation doesn't say whether it still runs\n` +
-    `the hooks of a plugin turned on by managed settings, so Glassbox adds it only after that has been checked on a real machine.\n` +
-    `To undo: delete the managed settings file shown above, as administrator.\n`,
-  hardenedTip: () => `Tip: for stronger protection, an administrator can lock Glassbox on with managed settings. Run:  glassbox install --hardened\n`,
+    `\nNot included yet: the option that blocks every other plugin's automatic commands. Claude Code doesn't document whether Glassbox would keep running with it, so it will be added after it has been tested.\n` +
+    `To undo, an administrator deletes the file installed in the steps above.\n`,
+  hardenedTip: () => `Tip: an administrator can lock Glassbox on so that it can't be switched off. ${run("glassbox install --hardened")}\n`,
 
   // ── login / logout ──
   loginCode: (code: string, url: string) =>
-    `To connect this computer, open this page in your browser and sign in:\n  ${url}\n` +
-    `Then type this code on the page:  ${code}\n` +
-    `Check that the page shows this computer's name before you confirm. Waiting… (Ctrl+C to stop)\n`,
+    `To connect this computer to your Glassbox account, open this page and sign in:  ${url}\n` +
+    `Then enter this code:  ${code}\n` +
+    `Only confirm if the page shows this computer's name. Waiting… (press Ctrl+C to stop)\n`,
   loginDone: (name: string) => `Connected. This computer (${name}) now sends its Glassbox activity to your account.\n`,
-  loginDenied: () => `The connection was refused on the website. Nothing was changed.\n`,
-  loginExpired: () => `The code expired before it was confirmed. Run  glassbox login  to try again.\n`,
-  loginFailed: (why: string) => `Couldn't connect: ${why}. Nothing was changed.\n`,
+  loginDenied: () => `The connection was turned down on the website. Nothing was changed.\n`,
+  loginExpired: () => `The code expired before it was confirmed. ${run("glassbox login")}\n`,
+  loginNoServer: () => `Glassbox doesn't know which server to connect to. Run:  glassbox login --server https://<your Glassbox address>\n`,
+  loginUnreachable: () => `Glassbox couldn't reach the server, so nothing was changed. Check your internet connection, then ${run("glassbox login").toLowerCase()}\n`,
+  loginServerError: (status: number) => `The server didn't accept the request (error ${status}), so nothing was changed. Try again later:  glassbox login\n`,
   logoutDone: (serverOk: boolean) =>
-    serverOk ? `Disconnected. This computer's key was revoked and deleted.\n`
-      : `Disconnected here: the key was deleted from this computer. The server couldn't be reached, so also remove this computer on the website.\n`,
-  notLoggedIn: () => `This computer isn't connected. Run  glassbox login  to connect it.\n`,
+    serverOk ? `Disconnected. This computer's key was cancelled on the server and deleted here.\n`
+      : `Disconnected on this computer: its key was deleted. The server couldn't be reached, so also remove this computer on the Glassbox website.\n`,
+  notLoggedIn: () => `This computer isn't connected to a Glassbox account. To connect it, run:  glassbox login\n`,
 
   // ── mode ──
-  modeUsage: () => `Usage: glassbox mode autopilot|balanced|strict\n`,
-  uninstallDone: (home: string) =>
-    `Glassbox is uninstalled. Its own data is still in ${home}.\n` +
-    `To remove that too, delete the folder yourself.\n`,
-  modeSet: (mode: string) => `Mode set to ${mode}. It applies from the next action in every session.\n`,
+  modeUsage: () => `Choose one of: autopilot, balanced, strict. For example:  glassbox mode balanced\n`,
+  modeSet: (mode: string) => `Glassbox now uses ${mode} mode, starting with Claude's next action.\n`,
+
+  // ── allow ──
+  allowNothing: () => `There's no recent action you approved, so there's nothing to remember.\n`,
+  allowShow: (tool: string, what: string, project: string, when: string) => `The last action you approved: ${tool}${what ? ` ${what}` : ""}, in project ${project} (${when}).\n`,
+  allowWillProject: (project: string) => `Glassbox will stop asking about actions like this in project ${project}.\n`,
+  allowWillSession: () => `Glassbox will stop asking about actions like this until that Claude Code session ends.\n`,
+  allowStillAsks: () => `Glassbox will still ask before the riskiest kinds of action, such as deleting many files, rewriting history or publishing.\n`,
+  allowOnlyRisky: () => `That action is one of the riskiest kinds, so Glassbox will keep asking about it. Nothing was changed.\n`,
+  allowSessionGone: () => `That Claude Code session has ended, so a one-session permission wouldn't do anything. To remember it for the project instead, run:  glassbox allow --last\n`,
+  allowDoneProject: (project: string) => `Done. Glassbox won't ask about actions like this in project ${project} again.\n`,
+  allowDoneSession: () => `Done. Glassbox won't ask about actions like this for the rest of that session.\n`,
+
+  // ── status ──
+  status: {
+    mode: "Mode",
+    account: "Connected to an account",
+    asking: "Asking before every action",
+    waiting: "Waiting to be sent",
+    lost: "Lost because the queue was full",
+    lastSent: "Last sent",
+    yes: "yes",
+    no: "no",
+    disconnected: "no: this computer was disconnected on the website",
+    askingBecause: (n: number) => `yes: ${n} settings change${n === 1 ? " is" : "s are"} waiting for you (run  glassbox confirm-settings)`,
+    askingUntrusted: "yes: Glassbox's list of changes to review can't be trusted (run  glassbox doctor --fix)",
+    waitingCount: (files: number, batches: number) => `${files + batches === 0 ? "nothing" : `${files} file${files === 1 ? "" : "s"} and ${batches} batch${batches === 1 ? "" : "es"}`}`,
+    never: "never",
+  },
+
+  // ── doctor ──
+  doctor: {
+    ok: (label: string, detail: string) => `ok   ${label}: ${detail}\n`,
+    bad: (label: string, detail: string) => `!!   ${label}: ${detail}\n`,
+    allGood: () => `Everything looks right.\n`,
+    fixThese: () => `Fix the items marked !! above.\n`,
+    fixFolderDone: () => `- Made your Glassbox folder private again.\n`,
+    claudeLabel: "Claude Code version",
+    claudeOk: (v: string) => v,
+    claudeOld: (min: string) => `older than ${min}. If Glassbox's check stopped working, this version would let actions through. Update Claude Code.`,
+    pluginLabel: "Glassbox plugin",
+    pluginOk: "added to Claude Code and switched on",
+    pluginOff: "not added, or switched off. Run:  glassbox install",
+    hookLabel: "Glassbox check",
+    hookOk: "ran correctly in a test",
+    hookBroken: (why: string) => `didn't work when tested (${why}). While it's broken, Claude Code blocks every action, even reading files. Run:  glassbox install`,
+    hookWhyMissing: "its program file is missing",
+    hookWhyCrash: "it stopped with an error",
+    hookWhySlow: "it took too long",
+    hookWhyOutput: "it gave an answer Claude Code wouldn't understand",
+    nodeLabel: "Node.js",
+    nodeOk: (v: string) => v,
+    nodeMissing: (min: string) => `Node.js ${min} or newer wasn't found, and the Glassbox check needs it. Install Node.js, then run:  glassbox doctor`,
+    folderLabel: "Private folder (~/.glassbox)",
+    folderOk: "only you can open it",
+    folderBad: "other people or programs can open or change it. Run:  glassbox doctor --fix",
+    approvedLabel: "Approved settings",
+    approvedOk: "every settings file is approved",
+    approvedMissing: (n: number) => `${n} settings file${n === 1 ? " isn't" : "s aren't"} approved yet. Run:  glassbox doctor --fix`,
+    reviewLabel: "Settings changes",
+    reviewOk: "none waiting",
+    reviewWaiting: "a change is waiting for you, so Glassbox asks before every action. Run:  glassbox confirm-settings",
+    accountLabel: "Account",
+    accountConnected: "connected",
+    accountNone: "not connected (optional)",
+    accountRevoked: "this computer was disconnected on the website. To reconnect, run:  glassbox login",
+    filesLabel: "Plugin files",
+    filesOk: "unchanged since they were installed",
+    filesChanged: (n: number, names: string) => `${n} file${n === 1 ? "" : "s"} changed since install (${names}). Run:  glassbox install`,
+  },
+
+  // ── Labels in the settings check (summary.ts) ──
+  label: {
+    autoCommand: (event: string, matcher: string) => `Command that runs automatically (${event}, for ${matcher})`,
+    allAutoOff: "Switches off all automatic commands, including Glassbox",
+    pluginOn: "Plugin switched on",
+    pluginSource: "Place plugins are installed from",
+    pluginSettings: "Plugin settings",
+    allProjectServers: "Lets every tool server listed in the project connect",
+    allConnectors: "Connects all claude.ai connectors",
+    serverApproved: "Tool server allowed to connect",
+    serversAllowed: "Tool servers allowed",
+    server: "Tool server",
+    permissionMode: "How Claude asks for permission",
+    broadAllow: "Lets Claude do this without asking, in any form",
+    skipBypassWarning: "Skips the warning before Claude may act without asking",
+    autoApproveRules: "Rules for approving actions automatically",
+    autoApprovePlanning: "Approves actions automatically while planning",
+    runsWhat: "Setting that changes which programs run",
+    helper: (key: string) => `Program Claude Code runs (${key})`,
+    statusLine: "Program for the status line",
+    sandbox: "Sandbox settings",
+    network: (key: string) => `Sign-in or network setting (${key})`,
+    unknown: "Setting Glassbox doesn't recognise",
+    set: "set",
+    deleted: "deleted",
+  },
+
+  uninstallDone: () => `Glassbox is removed from Claude Code. Your Glassbox folder (~/.glassbox) is still there; delete it yourself if you no longer need it.\n`,
+
+  usage: (version: string) => `glassbox ${version}
+
+  glassbox install                  add Glassbox to Claude Code
+  glassbox install --hardened       steps for an administrator to lock Glassbox on
+  glassbox confirm-settings         review settings changes and keep them
+  glassbox restore-settings [file]  undo settings changes
+  glassbox allow --last [--session] stop asking about the last action you approved
+  glassbox status                   what Glassbox is doing on this computer
+  glassbox tail                     recent activity
+  glassbox doctor [--fix]           check (and fix) the installation
+  glassbox mode autopilot|balanced|strict
+  glassbox login | logout           connect this computer to your account, or disconnect it
+  glassbox uninstall
+`,
 };

@@ -6,7 +6,7 @@ export { eventLine, eventSessionId, HOOK_VERSION, inputDigest, SLOW_CHECK_MS, ul
 export { failReply, failVerdict, isReadOnlyTool, type FailCause } from "./failrules.js";
 export { blockingReasonOf, configChangeBlockReply, EMPTY_REPLY, exit2Fallback, preReply, sanitizeStderrReason, writeReply, type OutputFlags, type Reply } from "./reply.js";
 export { batchOutcome, closeOutcome, EVENT_ARGS, HARD_STOP_MS, isEventArg, reasonFor, recordFailure, runHook, writeCallLog, type HookEventArg } from "./run.js";
-export { LOG_MAX_BYTES, safeId, SESSION_RETENTION_DAYS, SPOOL_MAX_FILES, Store, type PendingDecision } from "./store.js";
+export { LOG_MAX_BYTES, readLastApproved, safeId, SESSION_RETENTION_DAYS, SPOOL_MAX_FILES, Store, type LastApproved, type PendingDecision } from "./store.js";
 export { summarize, summarizeCommand, summarizePath } from "./summary.js";
 export { classifySettingsChange, isBroadAllowRule, isDangerousEnvName, isGlassboxPlugin, MAX_SETTINGS_BYTES, parseSettingsBytes, type SettingsClassification, type SettingsLevel, type SettingsReason } from "./settings-classify.js";
 export { approveCurrentSettings, approvedSettingsBytes, approveIfUnchanged, hasSettingsSnapshot, listSettingsReviews, type SettingsReview } from "./settings-guard.js";

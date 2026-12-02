@@ -180,7 +180,11 @@ function handle(arg: HookEventArg, input: HookInput, env: HookEnv): Reply {
     case "Stop": return record(() => closeOpen(openSession(input, env), (p) => p.agentId === null, "session_stop"));
     case "UserPromptSubmit": return record(() => closeOpen(openSession(input, env), (p) => p.agentId === null));
     case "SubagentStop": return record(() => closeOpen(openSession(input, env), (p) => p.agentId === input.agent_id));
-    case "SessionEnd": return record(() => closeOpen(openSession(input, env), () => true, "session_end"));
+    case "SessionEnd": return record(() => {
+      const s = openSession(input, env);
+      s.store.removeGrants(input.session_id); // session grants end with the session
+      closeOpen(s, () => true, "session_end");
+    });
     case "SessionStart": return record(() => {
       const s = openSession(input, env);
       const pruned = s.store.pruneSessions(Date.now());
@@ -246,6 +250,7 @@ function handlePre(input: Extract<HookInput, { hook_event_name: "PreToolUse" }>,
   const ctx = buildContext({
     sessionId: input.session_id, cwd: input.cwd, toolInput: input.tool_input, env, store: s.store, config: s.config,
     projectIdHash: s.base.project.idHash, remembered: s.remembered.rules, hardStopMs: HARD_STOP_MS.pre,
+    sessionGrants: s.store.readGrants(input.session_id),
   });
   const d = checkToolCall(toolCall(input.tool_name, input.tool_input, input.agent_type), ctx);
 
@@ -322,6 +327,18 @@ function handlePost(input: Extract<HookInput, { hook_event_name: "PostToolUse" }
   try {
     const s = openSession(input, env);
     const p = s.store.takePending(input.session_id, input.tool_use_id);
+    // Glassbox asked and the call ran: the user approved it (for `glassbox allow --last`).
+    if (p?.appliedAs === "ask") {
+      try {
+        const t = toolCall(input.tool_name, input.tool_input, input.agent_type);
+        s.store.writeLastApproved({
+          sessionId: input.session_id, projectIdHash: s.base.project.idHash, projectLabel: s.base.project.label,
+          serverId: t.serverId, toolName: t.toolName, actionTags: p.actionRisk.tags as never, summary: p.summary, at: new Date(Date.now()).toISOString(),
+        });
+      } catch {
+        // best effort
+      }
+    }
     const ctx = buildContext({
       sessionId: input.session_id, cwd: input.cwd, toolInput: input.tool_input, env, store: s.store, config: s.config,
       projectIdHash: s.base.project.idHash, remembered: s.remembered.rules, hardStopMs: HARD_STOP_MS.post,

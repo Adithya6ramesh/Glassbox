@@ -1,0 +1,57 @@
+name: plugin-package
+
+# Builds the @glassbox-ai/plugin package (three self-contained bundles + plugin files +
+# SHA256SUMS), smoke-tests it on Linux and Windows, and uploads the npm tarball as an artifact.
+# It publishes nothing: the owner publishes.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Least privilege: read the repo, upload an artifact. No release, no package publish.
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: plugin package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Same SHA pins as ci.yml.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: pnpm --filter @glassbox-ai/plugin run bundle
+      - run: pnpm --filter @glassbox-ai/plugin run package
+      - name: Smoke tests on the staged package
+        run: node packages/plugin/scripts/smoke.mjs packages/plugin/pack
+      - run: npm pack --pack-destination ..
+        working-directory: packages/plugin/pack
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: plugin-package
+          path: |
+            packages/plugin/glassbox-ai-plugin-*.tgz
+            packages/plugin/pack/SHA256SUMS
+          if-no-files-found: error
