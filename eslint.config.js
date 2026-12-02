@@ -81,6 +81,40 @@ export default tseslint.config(
     },
   },
   {
+    // The uploader: network only through fetch (HTTPS to the configured server, checked in code);
+    // no raw sockets or http modules; child processes only in kick.ts (it starts the uploader).
+    files: ["packages/uploader/src/**/*.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-eval": "error",
+      "no-implied-eval": "error",
+      "no-new-func": "error",
+      "no-restricted-imports": ["error", {
+        paths: ["net", "http", "https", "http2", "dns", "tls", "dgram", "worker_threads", "cluster", "inspector", "child_process"].flatMap((m) => [
+          { name: m, message: "Banned in @glassbox-ai/uploader: fetch only; child_process only in kick.ts." },
+          { name: `node:${m}`, message: "Banned in @glassbox-ai/uploader: fetch only; child_process only in kick.ts." },
+        ]),
+      }],
+      "no-restricted-globals": ["error",
+        ...["XMLHttpRequest", "WebSocket", "EventSource"].map((name) => ({ name, message: "The uploader uses fetch only." })),
+      ],
+      "no-restricted-syntax": ["error",
+        { selector: "ImportExpression", message: "Dynamic import() is banned in the uploader." },
+      ],
+    },
+  },
+  {
+    files: ["packages/uploader/src/kick.ts"],
+    rules: {
+      "no-restricted-imports": ["error", {
+        paths: ["net", "http", "https", "http2", "dns", "tls", "dgram", "worker_threads", "cluster", "inspector"].flatMap((m) => [
+          { name: m, message: "Banned in @glassbox-ai/uploader: fetch only." },
+          { name: `node:${m}`, message: "Banned in @glassbox-ai/uploader: fetch only." },
+        ]),
+      }],
+    },
+  },
+  {
     // Dev-time Node scripts (never part of the engine).
     files: ["packages/*/scripts/**/*.mjs", "scripts/**/*.mjs", "bench/**/*.mjs"],
     languageOptions: { globals: { process: "readonly", console: "readonly", URL: "readonly", Buffer: "readonly" } },

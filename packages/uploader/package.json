@@ -1,0 +1,30 @@
+{
+  "name": "@glassbox-ai/uploader",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Glassbox batch uploader: sends redacted spool events to the configured server over HTTPS. Detached, one per machine.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "glassbox-uploader": "./dist/main.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@glassbox-ai/engine": "workspace:*",
+    "@glassbox-ai/hook": "workspace:*",
+    "@glassbox-ai/protocol": "workspace:*",
+    "valibot": "1.5.0"
+  }
+}

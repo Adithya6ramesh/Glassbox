@@ -186,7 +186,7 @@ function handle(arg: HookEventArg, input: HookInput, env: HookEnv): Reply {
       const pruned = s.store.pruneSessions(Date.now());
       if (pruned > 0) note({ pruned });
       spool(s, [eventLine(s.base, { kind: "session_start" })]);
-      s.store.setSessionRoot(input.session_id, input.cwd);
+      s.store.setSessionRoot(input.session_id, input.cwd, { mode: s.config.mode, project: s.base.project });
       // Settings written while no session ran fire no ConfigChange: judge them now.
       const r = checkSettings(env, { sessionId: input.session_id, projectRoot: input.cwd, via: "session-start" });
       settingsEvents(s, r.records, r.degraded);
