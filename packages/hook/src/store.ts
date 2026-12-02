@@ -317,11 +317,15 @@ export class Store {
     fs.appendFileSync(file, JSON.stringify(entry) + "\n", { mode: 0o600 });
   }
 
-  /** The folder the session started in: Claude Code loads project settings from there. */
-  setSessionRoot(sessionId: string, cwd: string): void {
+  /**
+   * The folder the session started in (Claude Code loads project settings from there), and the
+   * session's id, mode and project for the uploader's heartbeat (meta.json: no content).
+   */
+  setSessionRoot(sessionId: string, cwd: string, meta?: { mode: string; project: { idHash: string; label: string } }): void {
     const dir = this.sessionDir(sessionId);
     this.ensureDir(dir);
     fs.writeFileSync(path.join(dir, "root.json"), JSON.stringify({ cwd }), { mode: 0o600 });
+    if (meta) fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({ sessionId, mode: meta.mode, project: meta.project }), { mode: 0o600 });
   }
 
   sessionRoot(sessionId: string): string | null {
