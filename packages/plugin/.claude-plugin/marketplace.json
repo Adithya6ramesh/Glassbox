@@ -1,0 +1,11 @@
+{
+  "name": "glassbox-ai",
+  "owner": { "name": "Glassbox" },
+  "plugins": [
+    {
+      "name": "glassbox",
+      "source": "./",
+      "description": "Glassbox: checks every Claude Code tool call before it runs and records what happened."
+    }
+  ]
+}

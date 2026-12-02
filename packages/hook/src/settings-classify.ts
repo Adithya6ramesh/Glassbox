@@ -92,16 +92,16 @@ const DANGEROUS_ENV_PREFIXES = [
   "LD_", "DYLD_", "NODE_", "NPM_CONFIG_", "PYTHON", "PERL", "RUBY", "GIT_", "CLAUDE_", "ANTHROPIC_", "OTEL_", "BUN_",
   "DENO_", "MSYS", "GCONV_",
 ];
-const isDangerousEnv = (name: string) => {
+export const isDangerousEnvName = (name: string): boolean => {
   const n = name.toUpperCase();
   return DANGEROUS_ENV.has(n) || DANGEROUS_ENV_PREFIXES.some((p) => n.startsWith(p));
 };
 
 /** Plugin ids are `name@marketplace`. */
-const isGlassboxPlugin = (id: string) => /^glassbox(-ai)?@/i.test(id);
+export const isGlassboxPlugin = (id: string): boolean => /^glassbox(-ai)?@/i.test(id);
 
 /** An allow rule with no specifier, or one that is only wildcards, matches everything the tool does. */
-function isBroadRule(rule: unknown): boolean {
+export function isBroadAllowRule(rule: unknown): boolean {
   if (typeof rule !== "string") return true;
   const m = /^([^()]*)(?:\((.*)\))?$/s.exec(rule.trim());
   if (!m) return true;
@@ -225,7 +225,7 @@ export function classifySettingsChange(before: unknown, after: unknown): Setting
           key(`permissions.${sub}`);
           if (PERMISSIONS_ORDINARY.has(sub)) { raise("ordinary"); continue; }
           if (sub === "allow") {
-            if (added(own(pa, sub), own(pb, sub)).some(isBroadRule)) danger("broad-allow"); else raise("ordinary");
+            if (added(own(pa, sub), own(pb, sub)).some(isBroadAllowRule)) danger("broad-allow"); else raise("ordinary");
           } else if (sub === "defaultMode") {
             const m = own(pb, sub);
             if (m !== undefined && (typeof m !== "string" || PERMISSIVE_MODES.has(m) || !["default", "manual", "plan", "dontAsk"].includes(m))) danger("default-mode");
@@ -257,7 +257,7 @@ export function classifySettingsChange(before: unknown, after: unknown): Setting
         if (!isPlainRecord(vb) && vb !== undefined) { key(k); danger("unknown-key"); break; }
         for (const name of changed(ea, eb)) {
           key(`env.${name}`);
-          if (isDangerousEnv(name)) danger("env"); else raise("ordinary");
+          if (isDangerousEnvName(name)) danger("env"); else raise("ordinary");
         }
         break;
       }

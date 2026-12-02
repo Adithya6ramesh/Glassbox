@@ -222,6 +222,24 @@ importers:
         specifier: 1.3.2
         version: 1.3.2
 
+  packages/plugin:
+    dependencies:
+      '@glassbox-ai/engine':
+        specifier: workspace:*
+        version: link:../engine
+      '@glassbox-ai/hook':
+        specifier: workspace:*
+        version: link:../hook
+      '@glassbox-ai/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      '@glassbox-ai/uploader':
+        specifier: workspace:*
+        version: link:../uploader
+      valibot:
+        specifier: 1.5.0
+        version: 1.5.0(typescript@6.0.3)
+
   packages/protocol:
     dependencies:
       valibot:
