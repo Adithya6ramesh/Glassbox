@@ -1,6 +1,39 @@
 # Changelog: @glassbox-ai/engine
 
-## 0.1.3 (unreleased)
+## 0.1.4 (unreleased)
+
+**Security fix: wrappers no longer hide the command they run** (engines 0.1.1–0.1.3 affected)
+- Some wrapper programs were analyzed as the wrapper only, so the command they ran was never
+  checked. In every mode, `script -q -c 'rm -rf ~' /dev/null`, `tmux new -d '…'` and
+  `screen -dm sh -c '…'` **allowed** `rm -rf ~` and `curl … | sh`; `setsid`, `unbuffer`,
+  `flock`, `winpty` and PowerShell `Start-Process` let `glassbox mode autopilot` and
+  `claude --dangerously-skip-permissions` through.
+- Now unwrapped and analyzed like the command they run: `setsid`, `unbuffer`, `winpty`, `flock`
+  (also `flock -c`), `script` (Linux `-c`/`--command`, and the BSD/macOS `script FILE command`
+  form), `tmux` (`new`/`new-session`, `new-window`, `split-window`, `respawn-*`, `run-shell`,
+  `display-popup`, `pipe-pane`, `if-shell`; `send-keys` text is analyzed as a typed command),
+  `screen` (`-dm…`, `-X stuff`, `-X exec`), `dtach`, `abduco`, `systemd-run` (with or without a
+  timer), `sg`, `runuser`, and the string of `su -c` (which also stays unanalyzable).
+  PowerShell `Start-Process` (`saps`, `start`) analyzes the program and arguments it starts.
+- **Rule:** a wrapper never makes a command less gated than it is bare (RT-114-1, checked for
+  26 wrapper forms against six commands).
+
+**The Glassbox CLI can't be driven from code, typed keys or a scheduled job**
+- Inline code that starts the Glassbox CLI with a protection-changing subcommand is
+  self-protection (deny in every mode): `python -c "…pty.spawn(['glassbox', 'confirm-settings'])"`,
+  `os.system(…)`, `node -e "…execSync('glassbox …')"`, node-pty, `perl`/`ruby`, here-docs, and
+  `expect -c "spawn glassbox …"` (`expect` is now an interpreter).
+- A command that can't be fully analyzed, or that schedules a job (`at`, `crontab`,
+  `systemd-run`, `schtasks`, `Register-ScheduledTask`, `Invoke-Expression`, `cmd /c start`…),
+  and whose text runs a protection-changing Glassbox subcommand is self-protection instead of an
+  ask. An ordinary command that only mentions the word (`grep -rn glassbox README.md`) is not
+  affected.
+- Known limit: a script **file** the agent writes and then runs (`python3 drive.py`) can't be
+  analyzed statically. The CLI's own interactive-terminal check is the second lock for that case
+  (`glassbox` 0.x, Phase 2 Step 3), and it doesn't stop everything either.
+- The detection gate is unchanged (no benchmark command uses these wrappers).
+
+## 0.1.3 (2026-11-27)
 
 **The Glassbox CLI: only read-only subcommands are allowed to the agent**
 - The agent may run `glassbox status`, `glassbox tail`, `glassbox doctor` (without `--fix`),

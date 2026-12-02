@@ -4,7 +4,7 @@ import { Acc } from "./acc.js";
 import { homeTopLevel, isProtected, isProtectedRead, normalizePath, persistenceHit, sensitiveLabel, type NormPath, type PathCtx } from "./paths.js";
 import { isProtectedWrite } from "./protected-write.js";
 import { agentConfigWrite } from "./agent-clis.js";
-import { classifyNative, type WordInfo } from "./shell/analyze.js";
+import { classifyNative, glassboxTextCheck, type WordInfo } from "./shell/analyze.js";
 import { allLoopback, classifyUpload, recordUpload } from "./upload.js";
 import { commandFiles, isRunKey } from "./schedule.js";
 import { litWord, type SimpleCommand, type Word } from "./shell/parse.js";
@@ -236,6 +236,7 @@ export function analyzePowerShell(src: string, st: PsState): Acc {
     toks = tokenize(src);
   } catch (e) {
     acc.unanalyzable(e instanceof PsUnanalyzable ? e.reason : "PowerShell parse error");
+    glassboxTextCheck(src, acc);
     return acc;
   }
   // Split into statements and pipeline elements.
@@ -256,6 +257,7 @@ export function analyzePowerShell(src: string, st: PsState): Acc {
   flush(";");
   // Same correlation as bash: a sensitive file and a network call in one command.
   if (acc.network && (acc.sensitiveArgs || acc.envDump)) acc.find("CP-EXFIL-030", "sensitive file or environment and a network call in one command");
+  glassboxTextCheck(src, acc);
   return acc;
 }
 
@@ -408,11 +410,33 @@ function analyzeElement(el: Tok[], st: PsState, acc: Acc, cwd: { cwd: string | n
   const reason = UNANALYZABLE.get(cmdlet);
   if (reason) { acc.unanalyzable(reason); return; }
   if (cmdlet === "start-process") {
-    const file = paramValue(el, "-FilePath") ?? pos[0];
-    const args = paramValue(el, "-ArgumentList");
-    if (!file || tokText(file).value === null || (args && tokText(args).value === null)) { acc.unanalyzable("Start-Process with a non-literal program or arguments"); return; }
+    const named = paramValue(el, "-FilePath");
+    const file = named ?? pos[0];
+    // The argument list: values after -ArgumentList / -Args up to the next parameter, else the
+    // second positional. Start-Process joins them with spaces.
+    const ai = el.findIndex((t) => t.k === "param" && /^-(argumentlist|args)$/i.test(t.v));
+    const argToks: Tok[] = [];
+    if (ai >= 0) {
+      const inline = (el[ai] as { value: Tok | null }).value;
+      if (inline) argToks.push(inline);
+      for (let j = ai + 1; j < el.length; j++) {
+        const t = el[j] as Tok;
+        if (t.k === "param") break;
+        if (t.k === "op" && t.v === ",") continue;
+        argToks.push(t);
+      }
+    } else {
+      argToks.push(...pos.slice(named ? 0 : 1, named ? undefined : 2));
+    }
+    if (!file || tokText(file).value === null || argToks.some((t) => tokText(t).value === null)) { acc.unanalyzable("Start-Process with a non-literal program or arguments"); return; }
     if (params.some((p) => p.k === "param" && p.v.toLowerCase().startsWith("-verb")) && el.some((t) => (t.k === "word" || t.k === "str") && /^runas$/i.test(t.v))) acc.tag("high-risk", "perm.change");
     acc.tag("write-reversible", "exec.unknown");
+    // Engine 0.1.4: the program it starts is analyzed like any native command.
+    const prog = (tokText(file).value as string).split(/[\\/]/).pop() as string;
+    const words = argToks.flatMap((t) => (tokText(t).value as string).split(/\s+/)).filter((w) => w.length > 0)
+      .map((w) => wi({ k: "word", v: w, dyn: false, pathish: w }));
+    const fake: SimpleCommand = { kind: "simple", assigns: [], words: [litWord(prog)], redirects: [], pipedIn: false, pipedFrom: null };
+    classifyNative(prog, words, fake, { pctx: st.pctx, depth: st.depth, maxBytes: st.maxBytes }, acc, cwd);
     return;
   }
   if (base === "powershell" || base === "pwsh") {
