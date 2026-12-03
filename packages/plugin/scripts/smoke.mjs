@@ -18,6 +18,10 @@ for (const line of fs.readFileSync(path.join(pack, "SHA256SUMS"), "utf8").trim()
 }
 const version = node([path.join("bundle", "cli.mjs"), "--version"]);
 if (version.status !== 0 || !/^\d+\.\d+\.\d+/.test(version.stdout)) fail("the CLI didn't start");
+const expected = JSON.parse(fs.readFileSync(path.join(pack, "package.json"), "utf8")).version;
+if (version.stdout.trim() !== expected) fail(`the CLI says ${version.stdout.trim()}, the package is ${expected}`);
+const help = node([path.join("bundle", "cli.mjs"), "--help"]);
+if (help.status !== 0 || help.stdout.split("\n")[0] !== `glassbox ${expected}`) fail("help doesn't show the package version");
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "gbx-smoke-"));
 const call = (tool_name, tool_input) => node([path.join("bundle", "hook.mjs"), "pre", "--home", home], JSON.stringify({

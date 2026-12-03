@@ -9,5 +9,5 @@ export { batchOutcome, closeOutcome, EVENT_ARGS, HARD_STOP_MS, isEventArg, reaso
 export { LOG_MAX_BYTES, readLastApproved, safeId, SESSION_RETENTION_DAYS, SPOOL_MAX_FILES, Store, type LastApproved, type PendingDecision } from "./store.js";
 export { summarize, summarizeCommand, summarizePath } from "./summary.js";
 export { classifySettingsChange, isBroadAllowRule, isDangerousEnvName, isGlassboxPlugin, MAX_SETTINGS_BYTES, parseSettingsBytes, type SettingsClassification, type SettingsLevel, type SettingsReason } from "./settings-classify.js";
-export { approveCurrentSettings, approvedSettingsBytes, approveIfUnchanged, hasSettingsSnapshot, listSettingsReviews, type SettingsReview } from "./settings-guard.js";
+export { approveCurrentSettings, approvedSettingsBytes, approveIfUnchanged, hasSettingsSnapshot, listSettingsReviews, setAsideUntrustedSettingsState, settingsStateTrusted, type SettingsReview } from "./settings-guard.js";
 export { BURST_MAX, BURST_WINDOW_MS, checkSettings, confirmSettings, onConfigChange, readSettingsFile, SETTINGS_UNVERIFIED_REASON, settingsFiles, type CheckResult, type FileReader, type SettingsFile, type SettingsRecord, type SettingsScope } from "./settings-guard.js";

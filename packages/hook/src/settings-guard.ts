@@ -465,7 +465,9 @@ export interface SettingsReview { scope: SettingsScope; path: string; changedKey
 export function listSettingsReviews(env: HookEnv, projectRoot: string): { reviews: SettingsReview[]; unsafe: boolean } {
   const st = new State(env.glassboxHome);
   const reviews: SettingsReview[] = [];
-  let unsafe = dirState(st.root) === "unsafe" || dirState(st.dir("review")) === "unsafe";
+  // The whole record, as the hook sees it: any untrusted entry (even one for a file this project
+  // doesn't load) makes sessions ask, so the CLI must say so too.
+  let unsafe = !settingsStateTrusted(env);
   if (unsafe) return { reviews, unsafe };
   for (const f of settingsFiles(env, projectRoot)) {
     const r = readState(path.join(st.dir("review"), `${fileKey(env, f.path)}.json`));
@@ -475,6 +477,49 @@ export function listSettingsReviews(env: HookEnv, projectRoot: string): { review
     reviews.push({ scope: f.scope, path: f.path, changedKeys: strs(r.value["changedKeys"]), reasons: strs(r.value["reasons"]), blockedEarlier: r.value["blockedEarlier"] === true });
   }
   return { reviews, unsafe };
+}
+
+/**
+ * Can Glassbox's own settings record be trusted? No folder is a link or someone else's, and every
+ * approved snapshot and review entry is a readable file of ours. (When it can't, sessions ask
+ * before most actions: fail closed.)
+ */
+export function settingsStateTrusted(env: HookEnv): boolean {
+  const st = new State(env.glassboxHome);
+  if (dirState(st.root) === "unsafe") return false;
+  for (const name of ["approved", "seen", "review", "blocked", "changes"] as const) {
+    const dir = st.dir(name);
+    const ds = dirState(dir);
+    if (ds === "unsafe") return false;
+    if (ds === "missing" || (name !== "approved" && name !== "review")) continue;
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir).filter((n) => n.endsWith(".json"));
+    } catch {
+      return false;
+    }
+    for (const n of names) {
+      if (name === "approved" ? st.approved(n.slice(0, -5)) === "unsafe" : readState(path.join(dir, n)).kind === "unsafe") return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Set an untrusted settings record aside (renamed, kept for inspection; a link is moved, never
+ * followed). This approves nothing: with no record, the hook judges every settings file afresh
+ * against nothing, so anything that could weaken protection needs `glassbox confirm-settings`.
+ */
+export function setAsideUntrustedSettingsState(env: HookEnv): "trusted" | "set-aside" | "failed" {
+  if (settingsStateTrusted(env)) return "trusted";
+  const root = new State(env.glassboxHome).root;
+  const dest = path.join(env.glassboxHome, `settings.untrusted-${new Date(Date.now()).toISOString().replace(/[:.]/g, "-")}-${crypto.randomBytes(3).toString("hex")}`);
+  try {
+    fs.renameSync(root, dest);
+    return "set-aside";
+  } catch {
+    return "failed";
+  }
 }
 
 /** Does this settings file have an approved snapshot (trusted)? */

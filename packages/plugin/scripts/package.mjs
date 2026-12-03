@@ -26,6 +26,10 @@ function regularFile(p) {
 
 for (const b of BUNDLES) regularFile(path.join(bundles, b));
 const src = JSON.parse(fs.readFileSync(path.join(pluginDir, "package.json"), "utf8"));
+// The version `glassbox --help` and Claude Code show must be real, and the same in both files.
+const pluginManifest = JSON.parse(fs.readFileSync(path.join(pluginDir, ".claude-plugin", "plugin.json"), "utf8"));
+if (!/^\d+\.\d+\.\d+$/.test(src.version) || src.version === "0.0.0") fail(`not a release version: ${src.version}`);
+if (pluginManifest.version !== src.version) fail(`.claude-plugin/plugin.json says ${pluginManifest.version}, package.json says ${src.version}`);
 
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(path.join(out, "bundle"), { recursive: true });

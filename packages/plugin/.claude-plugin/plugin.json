@@ -1,6 +1,6 @@
 {
   "name": "glassbox",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Glassbox: checks every Claude Code tool call before it runs and records what happened.",
   "license": "Apache-2.0"
 }

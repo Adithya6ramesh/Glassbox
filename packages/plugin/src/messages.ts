@@ -5,6 +5,13 @@
 
 const run = (cmd: string) => `Run:  ${cmd}`;
 
+/** What each mode means, in one line (shown when the mode is changed). */
+const MODE_MEANS: Record<string, string> = {
+  autopilot: "risky actions are blocked instead of asked",
+  balanced: "asks only before risky actions",
+  strict: "asks before most changes",
+};
+
 export const messages = {
   // ── The confirmation step for commands that change protection (human.ts) ──
   noTerminal: (cmd: string) =>
@@ -26,31 +33,35 @@ export const messages = {
     `${n === 1 ? "One of your Claude Code settings files has" : `${n} of your Claude Code settings files have`} changed in a way that could weaken your protection.\n` +
     `Until you decide, Glassbox asks you before Claude does anything other than reading files and searching.\n`,
   reviewFile: (scope: string, file: string) => `\n${scope} settings (${file})\n`,
-  reviewChanged: (keys: string) => `  What changed: ${keys}\n`,
+  reviewChanged: (items: string[]) => `  What changed:\n${items.map((i) => `    ${i}\n`).join("")}`,
+  reviewChangedItem: (key: string, label: string) => `${key} (${label.charAt(0).toLowerCase()}${label.slice(1)})`,
   reviewBlockedEarlier: () => `  Glassbox stopped this change while Claude Code was running, but it stayed in the file and was loaded later.\n`,
   reviewAdvice: () =>
     `\nIf you made these changes and want to keep them, confirm below.\n` +
     `If you didn't, don't confirm. ${run("glassbox restore-settings")}   (it undoes them)\n`,
   reviewConfirmed: (n: number) => `Confirmed. Glassbox now treats ${n === 1 ? "this file" : "these files"} as your normal settings and has stopped asking.\n`,
   changedWhileConfirming: (file: string) => `${file} changed while you were confirming, so Glassbox didn't save or overwrite it. Run the command again to see the latest version.\n`,
-  reviewUnsafe: () => `Glassbox's list of changes to review was altered by something other than Glassbox, so it can't be trusted. ${run("glassbox doctor --fix")}\n`,
+  reviewUnsafe: () => `- Glassbox's record of which settings you approved was changed by something other than Glassbox, so it couldn't be trusted. Glassbox set it aside and will check every settings file again. Nothing was approved. ${run("glassbox confirm-settings")}\n`,
+  reviewUnsafeHere: () => `Glassbox's record of which settings you approved was changed by something other than Glassbox, so it couldn't be trusted. Glassbox set it aside: check every settings file below.\n`,
+  reviewUnsafeStuck: () => `Glassbox's record of which settings you approved can't be trusted, and Glassbox couldn't move it aside, so it keeps asking before most actions. Delete the folder ~/.glassbox/settings, then ${run("glassbox confirm-settings").toLowerCase()}\n`,
+  unapprovedIntro: () => `\nGlassbox hasn't approved these settings files yet. Check them before you confirm:\n`,
 
   // ── restore-settings ──
-  restoreNoSnapshot: (file: string) => `Glassbox has no approved version of ${file}, so there is nothing to put back. To approve the file as it is now, ${run("glassbox doctor --fix").toLowerCase()}\n`,
+  restoreNoSnapshot: (file: string) => `Glassbox has no approved version of ${file}, so there is nothing to put back. To approve the file as it is now, ${run("glassbox confirm-settings").toLowerCase()}\n`,
   restoreSame: (file: string) => `${file} already matches the version you approved. Nothing to do.\n`,
   restoreIntro: (file: string) => `This puts back the version of ${file} you approved last. These changes will be undone:\n`,
   restoreDone: (file: string) => `Restored ${file}. Claude Code uses it straight away.\n`,
   restorePick: (first: string, list: string) =>
     `More than one settings file has changed. Run the command again with the one to restore, for example:  glassbox restore-settings ${first}\nChanged files:\n${list}`,
 
-  // ── Settings check (install, doctor --fix) ──
+  // ── Settings check (install, confirm-settings) ──
   summaryIntro: () => `Please check the settings below before Glassbox starts. Glassbox will treat what you approve as normal, and ask you about later changes.\n`,
   summaryNothing: () => `  Nothing here affects your protection.\n`,
   summaryLevel: (scope: string, file: string) => `\n${scope} settings (${file})\n`,
   summaryItem: (label: string, value: string) => `  ${label}: ${value}\n`,
   summaryDangerNote: () =>
     `\nItems marked ! can run programs, let Claude act without asking, or switch protection off.\n` +
-    `If you don't recognise one, don't approve. Remove it from the file first, then ${run("glassbox doctor --fix").toLowerCase()}\n`,
+    `If you don't recognise one, don't approve. Remove it from the file first, then ${run("glassbox confirm-settings").toLowerCase()}\n`,
   summaryApproved: () => `Approved. Glassbox will compare later changes with these settings.\n`,
   summaryNotApproved: () =>
     `Not approved, so nothing was saved. While a settings file contains an item marked !, Glassbox asks you before Claude does anything other than reading files and searching.\n`,
@@ -65,7 +76,7 @@ export const messages = {
     `  - save your current settings as approved, after you check them below\n`,
   installFolderDone: () => `- Created your private Glassbox folder.\n`,
   installPluginDone: () => `- Added the Glassbox plugin to Claude Code.\n`,
-  installSettingsMoved: () => `Your Claude Code settings changed in other ways while Glassbox was installing, so Glassbox didn't approve them. ${run("glassbox doctor --fix")}\n`,
+  installSettingsMoved: () => `Your Claude Code settings changed in other ways while Glassbox was installing, so Glassbox didn't approve them. To check and approve them, run:  glassbox confirm-settings\n`,
   installSettingsUnreadable: () => `Your Claude Code settings file (~/.claude/settings.json) isn't valid JSON, so Glassbox can't add itself safely. Fix the file, then ${run("glassbox install").toLowerCase()}\n`,
   installDone: () => `Glassbox is installed. It checks what Claude does in every session from now on.\n`,
   installNeedsClaude: (min: string) => `Glassbox needs Claude Code ${min} or newer, which can block an action if Glassbox's check stops working. Update Claude Code, then ${run("glassbox install").toLowerCase()}\n`,
@@ -97,7 +108,7 @@ export const messages = {
 
   // ── mode ──
   modeUsage: () => `Choose one of: autopilot, balanced, strict. For example:  glassbox mode balanced\n`,
-  modeSet: (mode: string) => `Glassbox now uses ${mode} mode, starting with Claude's next action.\n`,
+  modeSet: (mode: string) => `Glassbox now uses ${mode} mode: ${MODE_MEANS[mode] ?? "see glassbox status"}. It starts with Claude's next action.\n`,
 
   // ── allow ──
   allowNothing: () => `There's no recent action you approved, so there's nothing to remember.\n`,
@@ -114,15 +125,15 @@ export const messages = {
   status: {
     mode: "Mode",
     account: "Connected to an account",
-    asking: "Asking before every action",
+    asking: "Asking before most actions (reading and searching still work)",
     waiting: "Waiting to be sent",
-    lost: "Lost because the queue was full",
+    lost: "Not sent: too many were waiting, so the oldest were dropped.",
     lastSent: "Last sent",
     yes: "yes",
     no: "no",
     disconnected: "no: this computer was disconnected on the website",
     askingBecause: (n: number) => `yes: ${n} settings change${n === 1 ? " is" : "s are"} waiting for you (run  glassbox confirm-settings)`,
-    askingUntrusted: "yes: Glassbox's list of changes to review can't be trusted (run  glassbox doctor --fix)",
+    askingUntrusted: "yes: Glassbox's record of your settings can't be trusted (run  glassbox confirm-settings)",
     waitingCount: (files: number, batches: number) => `${files + batches === 0 ? "nothing" : `${files} file${files === 1 ? "" : "s"} and ${batches} batch${batches === 1 ? "" : "es"}`}`,
     never: "never",
   },
@@ -134,6 +145,9 @@ export const messages = {
     allGood: () => `Everything looks right.\n`,
     fixThese: () => `Fix the items marked !! above.\n`,
     fixFolderDone: () => `- Made your Glassbox folder private again.\n`,
+    fixTempFiles: (n: number) => `- Removed ${n} leftover file${n === 1 ? "" : "s"} from an interrupted save.\n`,
+    fixNothing: () => `Nothing needed fixing.\n`,
+    fixNotApproved: () => `Settings are never approved here. To check and approve them, run:  glassbox confirm-settings\n`,
     claudeLabel: "Claude Code version",
     claudeOk: (v: string) => v,
     claudeOld: (min: string) => `older than ${min}. If Glassbox's check stopped working, this version would let actions through. Update Claude Code.`,
@@ -142,7 +156,7 @@ export const messages = {
     pluginOff: "not added, or switched off. Run:  glassbox install",
     hookLabel: "Glassbox check",
     hookOk: "ran correctly in a test",
-    hookBroken: (why: string) => `didn't work when tested (${why}). While it's broken, Claude Code blocks every action, even reading files. Run:  glassbox install`,
+    hookBroken: (why: string) => `didn't work when tested (${why}). While it's broken, Claude Code blocks every action, even reading files. Run:  glassbox install. To remove Glassbox instead, run:  glassbox uninstall`,
     hookWhyMissing: "its program file is missing",
     hookWhyCrash: "it stopped with an error",
     hookWhySlow: "it took too long",
@@ -155,10 +169,10 @@ export const messages = {
     folderBad: "other people or programs can open or change it. Run:  glassbox doctor --fix",
     approvedLabel: "Approved settings",
     approvedOk: "every settings file is approved",
-    approvedMissing: (n: number) => `${n} settings file${n === 1 ? " isn't" : "s aren't"} approved yet. Run:  glassbox doctor --fix`,
+    approvedMissing: (n: number) => `${n} settings file${n === 1 ? " isn't" : "s aren't"} approved yet. Run:  glassbox confirm-settings`,
     reviewLabel: "Settings changes",
     reviewOk: "none waiting",
-    reviewWaiting: "a change is waiting for you, so Glassbox asks before every action. Run:  glassbox confirm-settings",
+    reviewWaiting: "a change is waiting for you, so Glassbox asks before most actions (reading and searching still work). Run:  glassbox confirm-settings",
     accountLabel: "Account",
     accountConnected: "connected",
     accountNone: "not connected (optional)",
@@ -171,6 +185,7 @@ export const messages = {
   // ── Labels in the settings check (summary.ts) ──
   label: {
     autoCommand: (event: string, matcher: string) => `Command that runs automatically (${event}, for ${matcher})`,
+    autoCommandAny: "Command that runs automatically",
     allAutoOff: "Switches off all automatic commands, including Glassbox",
     pluginOn: "Plugin switched on",
     pluginSource: "Place plugins are installed from",
@@ -187,9 +202,17 @@ export const messages = {
     autoApprovePlanning: "Approves actions automatically while planning",
     runsWhat: "Setting that changes which programs run",
     helper: (key: string) => `Program Claude Code runs (${key})`,
+    helperAny: "Program Claude Code runs",
     statusLine: "Program for the status line",
     sandbox: "Sandbox settings",
     network: (key: string) => `Sign-in or network setting (${key})`,
+    networkAny: "Sign-in or network setting",
+    allowRules: "Actions Claude may take without asking",
+    permissionRules: "Permission rules",
+    envVar: "Environment variable",
+    envAll: "Environment variables",
+    ordinary: "Setting that doesn't affect protection",
+    valueHidden: "value not shown",
     unknown: "Setting Glassbox doesn't recognise",
     set: "set",
     deleted: "deleted",

@@ -6,14 +6,14 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  approvedSettingsBytes, approveIfUnchanged, hasSettingsSnapshot, listSettingsReviews, parseSettingsBytes, readSettingsFile, settingsFiles,
-  type HookEnv, type SettingsFile,
+  approvedSettingsBytes, approveIfUnchanged, hasSettingsSnapshot, listSettingsReviews, parseSettingsBytes, readSettingsFile, setAsideUntrustedSettingsState,
+  settingsFiles, type HookEnv, type SettingsFile,
 } from "@glassbox-ai/hook";
 import { isPlainRecord } from "@glassbox-ai/protocol";
 import { shortPath, shown } from "./display.js";
 import { confirmHuman, type HumanCheckEnv } from "./human.js";
 import { messages } from "./messages.js";
-import { securitySummary } from "./summary.js";
+import { changedKeyLabel, securitySummary } from "./summary.js";
 
 export interface CliCtx extends Omit<HumanCheckEnv, "env"> {
   hook: HookEnv;
@@ -49,34 +49,52 @@ function writeSummary(c: CliCtx, f: SettingsFile, bytes: Buffer | null | "unread
   return items.some((i) => i.danger);
 }
 
-/** `glassbox confirm-settings`: approve the settings changes that put sessions in strict mode. */
+/**
+ * `glassbox confirm-settings`: the one command that approves settings (install's first snapshot
+ * aside). It shows the changes waiting for review and every settings file Glassbox hasn't
+ * approved yet, then approves exactly what it showed after the confirmation step. An untrusted
+ * settings record is set aside first, so every file is shown.
+ */
 export async function confirmSettingsCommand(c: CliCtx): Promise<number> {
+  const aside = setAsideUntrustedSettingsState(c.hook);
+  if (aside === "failed") { c.write(messages.reviewUnsafeStuck()); return 1; }
+  if (aside === "set-aside") c.write(messages.reviewUnsafeHere());
   const { reviews, unsafe } = listSettingsReviews(c.hook, c.projectRoot);
-  if (unsafe) { c.write(messages.reviewUnsafe()); return 1; }
-  if (reviews.length === 0) { c.write(messages.reviewNothing()); return 0; }
-  c.write(messages.reviewIntro(reviews.length));
+  if (unsafe) { c.write(messages.reviewUnsafeStuck()); return 1; }
+  const inReview = new Set(reviews.map((r) => r.path));
+  const unapproved = settingsFiles(c.hook, c.projectRoot)
+    .filter((f) => !inReview.has(f.path) && !hasSettingsSnapshot(c.hook, f.path))
+    .map((f) => ({ f, bytes: readNow(f.path) }))
+    .filter((x) => x.bytes !== null);
+  if (reviews.length === 0 && unapproved.length === 0) { c.write(messages.reviewNothing()); return 0; }
+
   const shownBytes = new Map<string, Buffer | null | "unreadable">();
+  if (reviews.length > 0) c.write(messages.reviewIntro(reviews.length));
   for (const r of reviews) {
     const bytes = readNow(r.path);
     shownBytes.set(r.path, bytes);
     c.write(messages.reviewFile(SCOPE[r.scope] ?? r.scope, sp(c, r.path)));
-    if (r.changedKeys.length > 0) c.write(messages.reviewChanged(r.changedKeys.map((k) => shown(k, 128)).join(", ")));
+    if (r.changedKeys.length > 0) c.write(messages.reviewChanged(r.changedKeys.map((k) => messages.reviewChangedItem(shown(k, 128), changedKeyLabel(k)))));
     if (r.blockedEarlier) c.write(messages.reviewBlockedEarlier());
     writeSummary(c, { scope: r.scope, path: r.path }, bytes);
   }
+  if (unapproved.length > 0) c.write(messages.unapprovedIntro());
+  for (const { f, bytes } of unapproved) {
+    shownBytes.set(f.path, bytes);
+    writeSummary(c, f, bytes);
+  }
   c.write(messages.summaryDangerNote());
-  c.write(messages.reviewAdvice());
+  if (reviews.length > 0) c.write(messages.reviewAdvice());
   if (!(await human(c, "confirm-settings")).ok) return 1;
   let n = 0;
-  for (const r of reviews) {
-    const b = shownBytes.get(r.path);
-    if (b === undefined || b === "unreadable") continue;
-    const res = approveIfUnchanged(c.hook, r.path, b);
+  for (const [file, b] of shownBytes) {
+    if (b === "unreadable") continue;
+    const res = approveIfUnchanged(c.hook, file, b);
     if (res === "approved") n++;
-    else c.write(messages.changedWhileConfirming(sp(c, r.path)));
+    else c.write(messages.changedWhileConfirming(sp(c, file)));
   }
   c.write(messages.reviewConfirmed(n));
-  return n === reviews.length ? 0 : 1;
+  return n === shownBytes.size ? 0 : 1;
 }
 
 /** The first-run security summary: every settings file without an approved snapshot. */
@@ -106,15 +124,33 @@ const parse = (b: Buffer | null): Record<string, unknown> => {
   return p.ok ? p.value : {};
 };
 
-/** Key-level differences, with values (shown locally only, masked and escaped). */
+/**
+ * Key-level differences, with values (shown locally only, masked and escaped). Environment
+ * variables show their names only: their values are often secrets.
+ */
 export function settingsDiff(current: Record<string, unknown>, approved: Record<string, unknown>): string[] {
   const lines: string[] = [];
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const keys = [...new Set([...Object.keys(current), ...Object.keys(approved)])].sort();
+  const hidden = `(${messages.label.valueHidden})`;
   for (const k of keys) {
     const a = Object.hasOwn(current, k) ? current[k] : undefined;
     const b = Object.hasOwn(approved, k) ? approved[k] : undefined;
     if (same(a, b)) continue;
+    if (k === "env") {
+      const ea = isPlainRecord(a) ? a : {};
+      const eb = isPlainRecord(b) ? b : {};
+      if (a !== undefined && !isPlainRecord(a)) lines.push(`  - env ${hidden}`);
+      if (b !== undefined && !isPlainRecord(b)) lines.push(`  + env ${hidden}`);
+      for (const name of [...new Set([...Object.keys(ea), ...Object.keys(eb)])].sort()) {
+        const x = Object.hasOwn(ea, name) ? ea[name] : undefined;
+        const y = Object.hasOwn(eb, name) ? eb[name] : undefined;
+        if (same(x, y)) continue;
+        if (x !== undefined) lines.push(`  - ${shown(`env.${name}`, 128)} ${hidden}`);
+        if (y !== undefined) lines.push(`  + ${shown(`env.${name}`, 128)} ${hidden}`);
+      }
+      continue;
+    }
     if (isPlainRecord(a) && isPlainRecord(b)) {
       for (const sub of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
         const x = Object.hasOwn(a, sub) ? a[sub] : undefined;

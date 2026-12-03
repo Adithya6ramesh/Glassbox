@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import * as v from "valibot";
 import { HARD_FLOOR_TAGS, type ActionTag } from "@glassbox-ai/engine";
-import { approveIfUnchanged, hasSettingsSnapshot, listSettingsReviews, parseSettingsBytes, readLastApproved, readSettingsFile, settingsFiles } from "@glassbox-ai/hook";
+import { approveIfUnchanged, hasSettingsSnapshot, listSettingsReviews, parseSettingsBytes, readLastApproved, readSettingsFile, setAsideUntrustedSettingsState, settingsFiles } from "@glassbox-ai/hook";
 import { isPlainRecord, PairPollResponse, PairStartResponse, PreToolUseOutput, ServerUrl, SpoolEvent, type PairStartRequest } from "@glassbox-ai/protocol";
 import { checkOwnerOnly, makeOwnerOnly } from "./acl.js";
 import { shown } from "./display.js";
@@ -372,7 +372,8 @@ export function statusCommand(c: CliCtx): number {
     [S.lost, String(typeof dropped === "number" ? dropped : 0)],
     [S.lastSent, lastSent],
   ];
-  for (const [k, val] of rows) c.write(`${k.padEnd(34)} ${val}\n`);
+  const width = Math.max(...rows.map(([k]) => k.length));
+  for (const [k, val] of rows) c.write(`${k.padEnd(width)}  ${val}\n`);
   return 0;
 }
 
@@ -496,10 +497,45 @@ export async function doctorCommand(c: CliCtx, d: Deps, fix: boolean): Promise<n
   for (const ch of checks) c.write(ch.ok ? D.ok(ch.label, ch.detail) : D.bad(ch.label, ch.detail));
   c.write(checks.every((ch) => ch.ok) ? D.allGood() : D.fixThese());
   if (!fix) return checks.every((ch) => ch.ok) ? 0 : 1;
-  // Making the folder private again is harmless whoever asks; approving settings needs the confirmation step.
-  makeOwnerOnly(c.hook.glassboxHome, c.hook.platform);
-  c.write(D.fixFolderDone());
-  return (await firstRunSummary(c, "doctor --fix")) === "declined" ? 1 : 0;
+  // --fix only does safe things, and never approves settings: that is confirm-settings' job
+  // (shown first, then the confirmation step). Each fix says what it did.
+  const fixed: string[] = [];
+  let ownerOnly: boolean;
+  try { ownerOnly = checkOwnerOnly(c.hook.glassboxHome, c.hook.platform).ownerOnly; } catch { ownerOnly = false; }
+  if (!ownerOnly) { makeOwnerOnly(c.hook.glassboxHome, c.hook.platform); fixed.push(D.fixFolderDone()); }
+  const aside = setAsideUntrustedSettingsState(c.hook);
+  if (aside === "set-aside") fixed.push(messages.reviewUnsafe());
+  if (aside === "failed") fixed.push(messages.reviewUnsafeStuck());
+  const leftovers = removeLeftoverTempFiles(c.hook.glassboxHome, d.now());
+  if (leftovers > 0) fixed.push(D.fixTempFiles(leftovers));
+  c.write(fixed.length > 0 ? fixed.join("") : D.fixNothing());
+  const reviews = listSettingsReviews(c.hook, c.projectRoot);
+  const unapproved = settingsFiles(c.hook, c.projectRoot).some((f) => fs.existsSync(f.path) && !hasSettingsSnapshot(c.hook, f.path));
+  if (aside !== "set-aside" && (reviews.unsafe || reviews.reviews.length > 0 || unapproved)) c.write(D.fixNotApproved());
+  return 0;
+}
+
+/**
+ * Remove half-written files Glassbox left behind when a save was interrupted (`*.tmp`, older than
+ * ten minutes so a save in progress is never touched), in Glassbox's folder and its settings
+ * record. Regular files only; links are never followed.
+ */
+export function removeLeftoverTempFiles(home: string, nowMs: number): number {
+  let n = 0;
+  for (const dir of [home, ...["approved", "seen", "review", "blocked", "changes"].map((x) => path.join(home, "settings", x))]) {
+    let names: string[];
+    try { names = fs.readdirSync(dir).filter((x) => x.endsWith(".tmp")); } catch { continue; }
+    for (const name of names) {
+      const file = path.join(dir, name);
+      try {
+        const st = fs.lstatSync(file);
+        if (!st.isFile() || nowMs - st.mtimeMs < 10 * 60_000) continue;
+        fs.unlinkSync(file);
+        n++;
+      } catch { /* gone already */ }
+    }
+  }
+  return n;
 }
 
 // ── uninstall ──────────────────────────────────────────────────────────────────────────────

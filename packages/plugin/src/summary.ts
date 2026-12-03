@@ -20,6 +20,39 @@ const HANDLED = new Set(["hooks", "disableAllHooks", "enabledPlugins", "extraKno
   "enableAllProjectMcpServers", "allowAllClaudeAiMcps", "enabledMcpjsonServers", "allowedMcpServers", "mcpServers", "managedMcpServers", "permissions",
   "skipDangerousModePermissionPrompt", "autoMode", "useAutoModeDuringPlan", "env", "statusLine", "sandbox", ...HELPERS, ...NETWORK]);
 
+/**
+ * The plain label for a changed key as the hook names it ("env.NODE_OPTIONS", "hooks.Stop",
+ * "permissions.defaultMode", "model"): the same words as the summary, for "What changed".
+ */
+export function changedKeyLabel(key: string): string {
+  const dot = key.indexOf(".");
+  const top = dot < 0 ? key : key.slice(0, dot);
+  const sub = dot < 0 ? "" : key.slice(dot + 1);
+  switch (top) {
+    case "hooks": return L.autoCommandAny;
+    case "disableAllHooks": return L.allAutoOff;
+    case "enabledPlugins": return L.pluginOn;
+    case "extraKnownMarketplaces": case "additionalMarketplaces": return L.pluginSource;
+    case "pluginConfigs": case "prependPlugins": case "appendPlugins": return L.pluginSettings;
+    case "enableAllProjectMcpServers": return L.allProjectServers;
+    case "allowAllClaudeAiMcps": return L.allConnectors;
+    case "enabledMcpjsonServers": return L.serverApproved;
+    case "allowedMcpServers": return L.serversAllowed;
+    case "mcpServers": case "managedMcpServers": return L.server;
+    case "permissions": return sub === "defaultMode" ? L.permissionMode : sub === "allow" ? L.allowRules : L.permissionRules;
+    case "skipDangerousModePermissionPrompt": return L.skipBypassWarning;
+    case "autoMode": return L.autoApproveRules;
+    case "useAutoModeDuringPlan": return L.autoApprovePlanning;
+    case "env": return sub === "" ? L.envAll : isDangerousEnvName(sub) ? L.runsWhat : L.envVar;
+    case "statusLine": return L.statusLine;
+    case "sandbox": return L.sandbox;
+  }
+  if (HELPERS.includes(top)) return L.helperAny;
+  if (NETWORK.includes(top)) return L.networkAny;
+  const level = classifySettingsChange({}, { [top]: "x" }).level;
+  return level === "cosmetic" || level === "ordinary" ? L.ordinary : L.unknown;
+}
+
 export function securitySummary(settings: Record<string, unknown>): SummaryItem[] {
   const items: SummaryItem[] = [];
   const add = (label: string, value: unknown, danger = true) => { if (items.length < 200) items.push({ label, value: shown(value), danger }); };
