@@ -1,8 +1,13 @@
 # Changelog: @glassbox-ai/engine
 
+> **Security notice (0.1.4):** engines 0.1.0 to 0.1.3 could miss a dangerous command when it was
+> started through a wrapper program (for example `script -c`, `tmux`, `screen`, `setsid` or
+> PowerShell `Start-Process`), and allow it. 0.1.4 fixes this. Upgrade to 0.1.4 or later;
+> 0.1.0 to 0.1.3 are deprecated on npm.
+
 ## 0.1.4 (unreleased)
 
-**Security fix: wrappers no longer hide the command they run** (engines 0.1.1–0.1.3 affected)
+**Security fix: wrappers no longer hide the command they run** (engines 0.1.0–0.1.3 affected)
 - Some wrapper programs were analyzed as the wrapper only, so the command they ran was never
   checked. In every mode, `script -q -c 'rm -rf ~' /dev/null`, `tmux new -d '…'` and
   `screen -dm sh -c '…'` **allowed** `rm -rf ~` and `curl … | sh`; `setsid`, `unbuffer`,
