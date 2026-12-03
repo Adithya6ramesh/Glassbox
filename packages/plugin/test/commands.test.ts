@@ -10,7 +10,7 @@ import {
   doctorCommand, hardenedCommand, hardenedSteps, installCommand, loginCommand, logoutCommand, managedSettings, MANAGED_PLUGIN_DIR, modeCommand,
   PLUGIN_ID, statusCommand, tailLines, uninstallCommand, versionAtLeast, type Deps,
 } from "../src/commands.js";
-import type { CliCtx } from "../src/settings-commands.js";
+import { confirmSettingsCommand, type CliCtx } from "../src/settings-commands.js";
 
 const plat = (): "win32" | "darwin" | "linux" => (process.platform === "win32" ? "win32" : process.platform === "darwin" ? "darwin" : "linux");
 
@@ -223,24 +223,29 @@ describe("mode, status, tail, doctor, uninstall", () => {
     const c = ctx(s);
     expect(statusCommand(c)).toBe(0);
     expect(c.out).toMatch(/Mode\s+balanced/);
-    expect(c.out).toMatch(/Asking before every action\s+no/);
+    expect(c.out).toMatch(/Asking before most actions \(reading and searching still work\)\s+no/);
     const lines = tailLines(s.hook.glassboxHome);
     expect(lines.some((l) => /Bash\s+npm test/.test(l))).toBe(true);
     for (const l of lines) expect(l).not.toMatch(/[\u0000-\u001f]/);
   });
 
-  it("doctor reports problems read-only; --fix tightens permissions and offers the first-run summary", async () => {
+  it("doctor reports problems read-only; --fix never approves settings and points to confirm-settings, which does (owner, 2026-12-03)", async () => {
     const s = setup();
     fs.mkdirSync(path.dirname(s.userSettings), { recursive: true });
     fs.writeFileSync(s.userSettings, JSON.stringify({ apiKeyHelper: "/tmp/k.sh" }));
     const c = ctx(s);
     expect(await doctorCommand(c, deps(s, { pluginList: [] }), false)).toBe(1);
     expect(c.out).toMatch(/!!\s+Glassbox plugin/);
-    expect(c.out).toMatch(/!!\s+Approved settings/);
+    expect(c.out).toMatch(/!!\s+Approved settings: 1 settings file isn't approved yet\. Run:\s+glassbox confirm-settings/);
     expect(hasSettingsSnapshot(s.hook, s.userSettings)).toBe(false); // read-only without --fix
     const f = ctx(s);
     expect(await doctorCommand(f, deps(s), true)).toBe(0);
-    expect(f.out).toContain("! Program Claude Code runs (apiKeyHelper)");
+    expect(f.out).not.toContain("K7MQ2X");
+    expect(f.out).toMatch(/To check and approve them, run:\s+glassbox confirm-settings/);
+    expect(hasSettingsSnapshot(s.hook, s.userSettings)).toBe(false); // --fix approved nothing
+    const confirm = ctx(s);
+    expect(await confirmSettingsCommand(confirm)).toBe(0);
+    expect(confirm.out).toContain("! Program Claude Code runs (apiKeyHelper)");
     expect(hasSettingsSnapshot(s.hook, s.userSettings)).toBe(true);
   });
 
