@@ -115,6 +115,18 @@ export default tseslint.config(
     },
   },
   {
+    // The glassbox CLI: it escapes control characters in what it shows, so regexes name them on purpose.
+    files: ["packages/plugin/src/**/*.ts"],
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-control-regex": "off",
+      "no-eval": "error",
+      "no-implied-eval": "error",
+      "no-new-func": "error",
+      "no-restricted-syntax": ["error", { selector: "ImportExpression", message: "Dynamic import() is banned in the CLI." }],
+    },
+  },
+  {
     // Dev-time Node scripts (never part of the engine).
     files: ["packages/*/scripts/**/*.mjs", "scripts/**/*.mjs", "bench/**/*.mjs"],
     languageOptions: { globals: { process: "readonly", console: "readonly", URL: "readonly", Buffer: "readonly" } },

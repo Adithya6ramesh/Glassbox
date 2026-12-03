@@ -4,6 +4,7 @@
     { "path": "packages/engine" },
     { "path": "packages/protocol" },
     { "path": "packages/hook" },
-    { "path": "packages/uploader" }
+    { "path": "packages/uploader" },
+    { "path": "packages/plugin" }
   ]
 }
