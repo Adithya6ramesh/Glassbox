@@ -7,7 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
-import { doctorCommand, hardenedCommand, installCommand, loginCommand, logoutCommand, modeCommand, statusCommand, tailCommand, uninstallCommand, type Deps } from "./commands.js";
+import { allowCommand, doctorCommand, hardenedCommand, installCommand, loginCommand, logoutCommand, modeCommand, statusCommand, tailCommand, uninstallCommand, type Deps } from "./commands.js";
+import { messages } from "./messages.js";
 import { readAncestors } from "./process-tree.js";
 import { confirmSettingsCommand, restoreSettingsCommand, type CliCtx } from "./settings-commands.js";
 
@@ -16,19 +17,6 @@ const pluginDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const pkg = JSON.parse(fs.readFileSync(path.join(pluginDir, "package.json"), "utf8")) as { version: string };
 const platform = process.platform === "win32" ? "win32" : process.platform === "darwin" ? "darwin" : "linux";
 
-const USAGE = `glassbox ${pkg.version}
-
-  glassbox install [--hardened]     install the plugin for Claude Code (--hardened: managed-settings steps)
-  glassbox confirm-settings         review and approve settings changes (ends strict mode)
-  glassbox restore-settings [file]  put back the last approved version of a settings file
-  glassbox status                   what Glassbox is doing on this computer
-  glassbox tail [-n 30]             recent activity, from local records
-  glassbox doctor [--fix]           check (and fix) the installation
-  glassbox mode autopilot|balanced|strict
-  glassbox login [--server URL]     connect this computer to your Glassbox account
-  glassbox logout                   disconnect it
-  glassbox uninstall
-`;
 
 async function prompt(text: string): Promise<string | null> {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
@@ -61,8 +49,15 @@ const ctx: CliCtx = {
   write: (s) => { process.stdout.write(s); },
   prompt,
 };
+/** `node` from PATH, as Claude Code runs the hooks. */
+function node(args: string[], input: string, timeoutMs: number): { status: number | null; stdout: string; timedOut: boolean } {
+  const r = spawnSync("node", args, { input, encoding: "utf8", timeout: timeoutMs, windowsHide: true });
+  const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+  return { status: r.error && !timedOut ? null : r.status, stdout: r.stdout ?? "", timedOut };
+}
+
 const deps: Deps = {
-  claude, fetch, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now(),
+  claude, node, fetch, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now(),
   pluginDir, deviceName: os.hostname(), pluginVersion: pkg.version,
 };
 
@@ -71,7 +66,8 @@ async function main(argv: string[]): Promise<number> {
   const flag = (f: string) => rest.includes(f);
   const value = (f: string) => { const i = rest.indexOf(f); return i >= 0 ? rest[i + 1] : undefined; };
   switch (sub) {
-    case "install": return flag("--hardened") ? hardenedCommand(ctx, deps) : installCommand(ctx, deps);
+    case "install": return flag("--hardened") ? hardenedCommand(ctx) : installCommand(ctx, deps);
+    case "allow": if (!flag("--last")) { process.stdout.write(messages.usage(pkg.version)); return 2; } return allowCommand(ctx, deps, flag("--session"));
     case "uninstall": return uninstallCommand(ctx, deps);
     case "confirm-settings": return confirmSettingsCommand(ctx);
     case "restore-settings": return restoreSettingsCommand(ctx, rest.find((a) => !a.startsWith("-")));
@@ -82,8 +78,8 @@ async function main(argv: string[]): Promise<number> {
     case "login": return loginCommand(ctx, deps, value("--server"));
     case "logout": return logoutCommand(ctx, deps);
     case "version": case "--version": case "-v": case "-V": process.stdout.write(`${pkg.version}\n`); return 0;
-    case "help": case "--help": case "-h": process.stdout.write(USAGE); return 0;
-    default: process.stdout.write(USAGE); return 2;
+    case "help": case "--help": case "-h": process.stdout.write(messages.usage(pkg.version)); return 0;
+    default: process.stdout.write(messages.usage(pkg.version)); return 2;
   }
 }
 

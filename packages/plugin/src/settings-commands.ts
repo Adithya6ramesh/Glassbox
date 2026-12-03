@@ -10,7 +10,7 @@ import {
   type HookEnv, type SettingsFile,
 } from "@glassbox-ai/hook";
 import { isPlainRecord } from "@glassbox-ai/protocol";
-import { shown } from "./display.js";
+import { shortPath, shown } from "./display.js";
 import { confirmHuman, type HumanCheckEnv } from "./human.js";
 import { messages } from "./messages.js";
 import { securitySummary } from "./summary.js";
@@ -24,6 +24,8 @@ export interface CliCtx extends Omit<HumanCheckEnv, "env"> {
 
 const SCOPE: Record<string, string> = { user: "User", project: "Project", local: "Local project", managed: "Managed" };
 const human = (c: CliCtx, cmd: string) => confirmHuman({ ...c, env: c.procEnv }, cmd);
+/** A file name for messages: ./… or ~/…, never the full path. */
+export const sp = (c: CliCtx, file: string) => shortPath(file, c.hook.homeDir, c.projectRoot, c.hook.platform !== "linux");
 
 function readNow(file: string): Buffer | null | "unreadable" {
   try {
@@ -34,12 +36,12 @@ function readNow(file: string): Buffer | null | "unreadable" {
 }
 
 function writeSummary(c: CliCtx, f: SettingsFile, bytes: Buffer | null | "unreadable"): boolean {
-  c.write(messages.summaryLevel(SCOPE[f.scope] ?? f.scope, shown(f.path, 300)));
+  c.write(messages.summaryLevel(SCOPE[f.scope] ?? f.scope, sp(c, f.path)));
   if (bytes === "unreadable" || (bytes !== null && !parseSettingsBytes(bytes).ok)) {
-    c.write(messages.summaryItem("! Can't be read as settings", "Claude Code may not load it either; fix or remove it"));
+    c.write(messages.summaryItem("!", messages.unreadableSettings()));
     return true;
   }
-  if (bytes === null) { c.write(messages.summaryItem("File", "deleted")); return false; }
+  if (bytes === null) { c.write(messages.summaryItem("  File", messages.label.deleted)); return false; }
   const p = parseSettingsBytes(bytes);
   const items = p.ok ? securitySummary(p.value) : [];
   if (items.length === 0) c.write(messages.summaryNothing());
@@ -57,7 +59,7 @@ export async function confirmSettingsCommand(c: CliCtx): Promise<number> {
   for (const r of reviews) {
     const bytes = readNow(r.path);
     shownBytes.set(r.path, bytes);
-    c.write(messages.reviewFile(SCOPE[r.scope] ?? r.scope, shown(r.path, 300)));
+    c.write(messages.reviewFile(SCOPE[r.scope] ?? r.scope, sp(c, r.path)));
     if (r.changedKeys.length > 0) c.write(messages.reviewChanged(r.changedKeys.map((k) => shown(k, 128)).join(", ")));
     if (r.blockedEarlier) c.write(messages.reviewBlockedEarlier());
     writeSummary(c, { scope: r.scope, path: r.path }, bytes);
@@ -71,7 +73,7 @@ export async function confirmSettingsCommand(c: CliCtx): Promise<number> {
     if (b === undefined || b === "unreadable") continue;
     const res = approveIfUnchanged(c.hook, r.path, b);
     if (res === "approved") n++;
-    else c.write(messages.changedWhileConfirming(shown(r.path, 300)));
+    else c.write(messages.changedWhileConfirming(sp(c, r.path)));
   }
   c.write(messages.reviewConfirmed(n));
   return n === reviews.length ? 0 : 1;
@@ -90,7 +92,7 @@ export async function firstRunSummary(c: CliCtx, cmd: string, all = false): Prom
   let ok = true;
   for (const { f, bytes } of present) {
     if (bytes === "unreadable") { ok = false; continue; }
-    if (approveIfUnchanged(c.hook, f.path, bytes) !== "approved") { ok = false; c.write(messages.changedWhileConfirming(shown(f.path, 300))); }
+    if (approveIfUnchanged(c.hook, f.path, bytes) !== "approved") { ok = false; c.write(messages.changedWhileConfirming(sp(c, f.path))); }
   }
   c.write(ok ? messages.summaryApproved() : messages.summaryNotApproved());
   return ok ? "approved" : "declined";
@@ -141,33 +143,33 @@ export async function restoreSettingsCommand(c: CliCtx, fileArg?: string): Promi
   let target: SettingsFile | undefined;
   if (fileArg !== undefined) {
     target = candidates.find((f) => samePath(c, f.path, path.resolve(c.projectRoot, fileArg)));
-    if (!target) { c.write(messages.restoreNoSnapshot(shown(fileArg, 300))); return 1; }
+    if (!target) { c.write(messages.restoreNoSnapshot(sp(c, path.resolve(c.projectRoot, fileArg)))); return 1; }
   } else {
     const differing = candidates.filter((f) => {
       const appr = approvedSettingsBytes(c.hook, f.path);
       const cur = readNow(f.path);
       return appr !== null && !(cur instanceof Buffer && cur.equals(appr));
     });
-    if (differing.length > 1) { c.write(messages.restorePick(differing.map((f) => `  ${shown(f.path, 300)}\n`).join(""))); return 2; }
+    if (differing.length > 1) { c.write(messages.restorePick(sp(c, (differing[0] as SettingsFile).path), differing.map((f) => `  ${sp(c, f.path)}\n`).join(""))); return 2; }
     target = differing[0];
     if (!target) { c.write(messages.reviewNothing()); return 0; }
   }
   const approved = approvedSettingsBytes(c.hook, target.path);
-  if (approved === null) { c.write(messages.restoreNoSnapshot(shown(target.path, 300))); return 1; }
+  if (approved === null) { c.write(messages.restoreNoSnapshot(sp(c, target.path))); return 1; }
   const before = readNow(target.path);
-  if (before instanceof Buffer && before.equals(approved)) { c.write(messages.restoreSame(shown(target.path, 300))); return 0; }
+  if (before instanceof Buffer && before.equals(approved)) { c.write(messages.restoreSame(sp(c, target.path))); return 0; }
 
-  c.write(messages.restoreIntro(shown(target.path, 300)));
+  c.write(messages.restoreIntro(sp(c, target.path)));
   for (const line of settingsDiff(parse(before instanceof Buffer ? before : null), parse(approved))) c.write(`${line}\n`);
   if (!(await human(c, "restore-settings")).ok) return 1;
 
   // Only overwrite what was shown: if the file changed meanwhile, stop.
   const now = readNow(target.path);
   const unchanged = (now === null && before === null) || (now instanceof Buffer && before instanceof Buffer && now.equals(before));
-  if (!unchanged) { c.write(messages.changedWhileConfirming(shown(target.path, 300))); return 1; }
+  if (!unchanged) { c.write(messages.changedWhileConfirming(sp(c, target.path))); return 1; }
   writeSettingsFile(target.path, approved);
   approveIfUnchanged(c.hook, target.path, approved);
-  c.write(messages.restoreDone(shown(target.path, 300)));
+  c.write(messages.restoreDone(sp(c, target.path)));
   return 0;
 }
 

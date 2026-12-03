@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import * as v from "valibot";
-import { ACTION_TAGS, EMBEDDED_BASELINE, type ApprovalMode, type RememberedRule, type SessionContext } from "@glassbox-ai/engine";
+import { ACTION_TAGS, EMBEDDED_BASELINE, type ApprovalMode, type RememberedRule, type SessionContext, type SessionGrant } from "@glassbox-ai/engine";
 import type { OutputFlags } from "./reply.js";
 import type { Store } from "./store.js";
 
@@ -121,6 +121,8 @@ export function resolvedPathsFor(input: Record<string, unknown>, cwd: string, en
 export function buildContext(a: {
   sessionId: string; cwd: string; toolInput: Record<string, unknown>; env: HookEnv; store: Store; config: Config;
   projectIdHash: string; remembered: RememberedRule[];
+  /** This session's grants (`glassbox allow --session`). */
+  sessionGrants?: SessionGrant[];
   /** The engine's time limit for this check (the engine's own default is 100 ms). */
   hardStopMs: number;
 }): SessionContext {
@@ -140,6 +142,7 @@ export function buildContext(a: {
     glassboxSecretPaths: [path.join(env.glassboxHome, "device.key"), path.join(env.glassboxHome, "device-salt")],
     projectIdHash: a.projectIdHash,
     remembered: a.remembered,
+    sessionGrants: a.sessionGrants ?? [],
     homeDir: env.homeDir,
     cwd,
     caseInsensitiveFs: caseInsensitive(env.platform),

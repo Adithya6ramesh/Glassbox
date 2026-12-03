@@ -1,11 +1,14 @@
 // The other glassbox commands (Phase 2 Step 3): install [--hardened], uninstall, login, logout,
-// mode, status, tail, doctor [--fix]. Protection-changing ones go through the second lock.
+// mode, allow, status, tail, doctor [--fix]. Protection-changing ones go through the confirmation
+// step (human.ts). All wording is in messages.ts; file names are shortened (never full paths).
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import * as v from "valibot";
-import { listSettingsReviews, readSettingsFile, settingsFiles, approveIfUnchanged, parseSettingsBytes, hasSettingsSnapshot } from "@glassbox-ai/hook";
-import { isPlainRecord, PairPollResponse, PairStartResponse, ServerUrl, SpoolEvent, type PairStartRequest } from "@glassbox-ai/protocol";
+import { HARD_FLOOR_TAGS, type ActionTag } from "@glassbox-ai/engine";
+import { approveIfUnchanged, hasSettingsSnapshot, listSettingsReviews, parseSettingsBytes, readLastApproved, readSettingsFile, settingsFiles } from "@glassbox-ai/hook";
+import { isPlainRecord, PairPollResponse, PairStartResponse, PreToolUseOutput, ServerUrl, SpoolEvent, type PairStartRequest } from "@glassbox-ai/protocol";
 import { checkOwnerOnly, makeOwnerOnly } from "./acl.js";
 import { shown } from "./display.js";
 import { confirmHuman } from "./human.js";
@@ -15,14 +18,17 @@ import { firstRunSummary, type CliCtx } from "./settings-commands.js";
 export const PLUGIN_ID = "glassbox@glassbox-ai";
 export const MARKETPLACE = "glassbox-ai";
 export const MIN_CLAUDE_CODE = "2.1.295";
+export const MIN_NODE = "24.11.0";
 
 export interface Deps {
   /** Run the `claude` CLI with these arguments (no shell features). */
   claude: (args: string[]) => { status: number; stdout: string; stderr: string };
+  /** Run `node` as the hooks do (from PATH), with stdin; never throws. */
+  node: (args: string[], input: string, timeoutMs: number) => { status: number | null; stdout: string; timedOut: boolean };
   fetch: typeof fetch;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
-  /** The installed plugin package folder (holds .claude-plugin/ and hooks/). */
+  /** The installed plugin package folder (holds .claude-plugin/, hooks/ and bundle/). */
   pluginDir: string;
   deviceName: string;
   pluginVersion: string;
@@ -30,6 +36,7 @@ export interface Deps {
 
 const human = (c: CliCtx, cmd: string) => confirmHuman({ ...c, env: c.procEnv }, cmd);
 const gb = (c: CliCtx, ...p: string[]) => path.join(c.hook.glassboxHome, ...p);
+const CONTROL = /[\u0000-\u001f\u007f]/g;
 
 function readJsonFile(file: string): Record<string, unknown> {
   try {
@@ -45,8 +52,15 @@ function writeOwnerFile(file: string, text: string): void {
   fs.writeFileSync(tmp, text, { flag: "wx", mode: 0o600 });
   fs.renameSync(tmp, file);
 }
+function sortKeys(x: unknown): unknown {
+  if (Array.isArray(x)) return x.map(sortKeys);
+  if (!isPlainRecord(x)) return x;
+  const o: Record<string, unknown> = {};
+  for (const k of Object.keys(x).sort()) if (x[k] !== undefined) o[k] = sortKeys(x[k]);
+  return o;
+}
 
-/** "2.1.332 (Claude Code)" ≥ min? */
+/** "2.1.332 (Claude Code)" / "v24.11.0" ≥ min? */
 export function versionAtLeast(out: string, min: string): boolean {
   const m = /(\d+)\.(\d+)\.(\d+)/.exec(out);
   if (!m) return false;
@@ -61,7 +75,7 @@ export function versionAtLeast(out: string, min: string): boolean {
 /** The user settings file Claude Code reads (CLAUDE_CONFIG_DIR respected). */
 const userSettings = (c: CliCtx) => path.join(c.hook.claudeConfigDir ?? path.join(c.hook.homeDir, ".claude"), "settings.json");
 
-/** The marketplace entry with auto-update off, as written to user (or managed) settings. */
+/** The marketplace entry with automatic updates off (written to user or managed settings). */
 export const marketplaceEntry = (dir: string) => ({ source: { source: "directory", path: dir }, autoUpdate: false });
 
 export async function installCommand(c: CliCtx, d: Deps): Promise<number> {
@@ -69,63 +83,59 @@ export async function installCommand(c: CliCtx, d: Deps): Promise<number> {
   if (ver.status !== 0 || !versionAtLeast(ver.stdout, MIN_CLAUDE_CODE)) { c.write(messages.installNeedsClaude(MIN_CLAUDE_CODE)); return 1; }
 
   // Show everything first, confirm once.
-  c.write(messages.installPlan(shown(d.pluginDir, 300)));
+  c.write(messages.installPlan());
   const settingsPath = userSettings(c);
-  const before = (() => { try { return readSettingsFile(settingsPath); } catch { return null; } })();
-  const files = settingsFiles(c.hook, c.projectRoot);
-  const shownFiles = files.map((f) => ({ f, bytes: (() => { try { return readSettingsFile(f.path); } catch { return "unreadable" as const; } })() }));
+  const shownFiles = settingsFiles(c.hook, c.projectRoot).map((f) => ({ f, bytes: (() => { try { return readSettingsFile(f.path); } catch { return "unreadable" as const; } })() }));
   const summary = await firstRunSummary(c, "install", true);
   if (summary === "declined") return 1;
   if (summary === "nothing" && !(await human(c, "install")).ok) return 1;
 
-  // 1. ~/.glassbox, owner-only.
   makeOwnerOnly(c.hook.glassboxHome, c.hook.platform);
-  c.write(messages.installStep("Created ~/.glassbox, readable only by you."));
-  // 2. The plugin, from this package's folder (read in place), at user scope.
+  c.write(messages.installFolderDone());
   for (const args of [["plugin", "marketplace", "add", d.pluginDir, "--scope", "user"], ["plugin", "install", PLUGIN_ID, "--scope", "user"]]) {
-    const r = d.claude(args);
-    if (r.status !== 0) { c.write(messages.installFailed(`claude ${args.slice(0, 3).join(" ")} failed: ${shown(r.stderr || r.stdout, 300)}`)); return 1; }
+    if (d.claude(args).status !== 0) { c.write(messages.installFailed()); return 1; }
   }
-  c.write(messages.installStep("Installed the Glassbox plugin for Claude Code (all your projects)."));
-  // 3. Auto-update off for the Glassbox marketplace (it wins over the /plugin toggle).
-  const cur = (() => { try { const b = readSettingsFile(settingsPath); return b ? (parseSettingsBytes(b).ok ? (parseSettingsBytes(b) as { value: Record<string, unknown> }).value : null) : {}; } catch { return null; } })();
-  if (cur === null) { c.write(messages.installFailed("your Claude Code user settings file can't be read as JSON")); return 1; }
+  c.write(messages.installPluginDone());
+
+  // Automatic updates off for the Glassbox marketplace (this setting wins over the /plugin toggle).
+  let before: Buffer | null;
+  let cur: Record<string, unknown>;
+  try {
+    before = readSettingsFile(settingsPath);
+    const p = before ? parseSettingsBytes(before) : { ok: true as const, value: {} };
+    if (!p.ok) throw new Error("invalid");
+    cur = p.value;
+  } catch {
+    c.write(messages.installSettingsUnreadable());
+    return 1;
+  }
   if (before) writeOwnerFile(gb(c, "backups", `settings.json.${new Date(d.now()).toISOString().replace(/[:.]/g, "-")}`), before.toString("utf8"));
   const markets = isPlainRecord(cur["extraKnownMarketplaces"]) ? cur["extraKnownMarketplaces"] : {};
-  const next = { ...cur, extraKnownMarketplaces: { ...markets, [MARKETPLACE]: marketplaceEntry(d.pluginDir) } };
-  const nextBytes = Buffer.from(JSON.stringify(next, null, 2) + "\n");
+  const next: Record<string, unknown> = { ...cur, extraKnownMarketplaces: { ...markets, [MARKETPLACE]: marketplaceEntry(d.pluginDir) } };
   fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-  fs.writeFileSync(settingsPath, nextBytes);
+  fs.writeFileSync(settingsPath, JSON.stringify(next, null, 2) + "\n");
   c.write(messages.autoUpdateOff());
-  // 4. The first snapshot: what the user saw, plus exactly the two keys install added.
+
+  // The first approved version: exactly what the user saw, plus the keys install added.
   for (const { f, bytes } of shownFiles) {
     if (bytes === "unreadable") continue;
-    if (f.path === settingsPath) {
-      const after = readSettingsFile(settingsPath);
-      const expected: Record<string, unknown> = { ...(cur ?? {}), extraKnownMarketplaces: next.extraKnownMarketplaces };
-      const got = after ? parseSettingsBytes(after) : { ok: false as const };
-      const onlyOurs = got.ok && JSON.stringify(sortKeys({ ...got.value, enabledPlugins: undefined })) === JSON.stringify(sortKeys({ ...expected, enabledPlugins: undefined }))
-        && isPlainRecord(got.value["enabledPlugins"]) && Object.entries(got.value["enabledPlugins"]).every(([k, val]) => k === PLUGIN_ID || (isPlainRecord(expected["enabledPlugins"]) && expected["enabledPlugins"][k] === val));
-      if (onlyOurs && after) approveIfUnchanged(c.hook, settingsPath, after);
-      else c.write(messages.installSettingsMoved());
-    } else {
-      approveIfUnchanged(c.hook, f.path, bytes);
-    }
+    if (f.path !== settingsPath) { approveIfUnchanged(c.hook, f.path, bytes); continue; }
+    const after = readSettingsFile(settingsPath);
+    const got = after ? parseSettingsBytes(after) : { ok: false as const };
+    const plugins = got.ok && isPlainRecord(got.value["enabledPlugins"]) ? got.value["enabledPlugins"] : {};
+    const expectedPlugins = isPlainRecord(next["enabledPlugins"]) ? next["enabledPlugins"] : {};
+    const onlyOurs = got.ok
+      && JSON.stringify(sortKeys({ ...got.value, enabledPlugins: undefined })) === JSON.stringify(sortKeys({ ...next, enabledPlugins: undefined }))
+      && Object.entries(plugins).every(([k, val]) => k === PLUGIN_ID || expectedPlugins[k] === val);
+    if (onlyOurs && after) approveIfUnchanged(c.hook, settingsPath, after);
+    else c.write(messages.installSettingsMoved());
   }
   c.write(messages.installDone());
   c.write(messages.hardenedTip());
   return 0;
 }
 
-function sortKeys(x: unknown): unknown {
-  if (Array.isArray(x)) return x.map(sortKeys);
-  if (!isPlainRecord(x)) return x;
-  const o: Record<string, unknown> = {};
-  for (const k of Object.keys(x).sort()) if (x[k] !== undefined) o[k] = sortKeys(x[k]);
-  return o;
-}
-
-// ── install --hardened: managed settings the user installs as administrator ────────────────
+// ── install --hardened: managed settings an administrator installs ─────────────────────────
 
 export const MANAGED_PLUGIN_DIR: Record<"win32" | "darwin" | "linux", string> = {
   win32: "C:\\Program Files\\ClaudeCode\\plugins\\glassbox",
@@ -138,7 +148,7 @@ export const MANAGED_DROPIN: Record<"win32" | "darwin" | "linux", string> = {
   linux: "/etc/claude-code/managed-settings.d/50-glassbox.json",
 };
 
-/** The managed-settings drop-in: Glassbox force-enabled from a folder only an administrator can change, auto-update off. */
+/** The managed-settings drop-in: Glassbox switched on for everyone, from an admin-only folder, no automatic updates. */
 export function managedSettings(platform: "win32" | "darwin" | "linux"): Record<string, unknown> {
   return {
     enabledPlugins: { [PLUGIN_ID]: true },
@@ -146,41 +156,43 @@ export function managedSettings(platform: "win32" | "darwin" | "linux"): Record<
   };
 }
 
-/** The exact commands the user runs as administrator (Glassbox never elevates itself). */
-export function hardenedSteps(platform: "win32" | "darwin" | "linux", pluginDir: string, generated: string): string[] {
+/**
+ * The exact commands an administrator runs. They name the user's files through $HOME /
+ * $env:USERPROFILE and the npm folder through `npm root -g`, so no full path is printed.
+ */
+export function hardenedSteps(platform: "win32" | "darwin" | "linux"): string[] {
   const dir = MANAGED_PLUGIN_DIR[platform];
   const drop = MANAGED_DROPIN[platform];
   if (platform === "win32") {
     return [
-      "Open PowerShell as Administrator (right-click > Run as administrator), then run:",
+      "Open PowerShell as administrator (right-click it, then Run as administrator), and run:",
       `New-Item -ItemType Directory -Force "${path.win32.dirname(drop)}" | Out-Null`,
-      `robocopy "${pluginDir}" "${dir}" /MIR /NFL /NDL /NJH /NJS`,
-      `Copy-Item -LiteralPath "${generated}" -Destination "${drop}" -Force`,
+      `robocopy "$(npm root -g)\\@glassbox-ai\\plugin" "${dir}" /MIR /NFL /NDL /NJH /NJS`,
+      `Copy-Item -LiteralPath "$env:USERPROFILE\\.glassbox\\hardened\\50-glassbox.json" -Destination "${drop}" -Force`,
       `icacls "${dir}" /reset /t /q`,
       `icacls "${drop}"`,
-      "Check the last output: only Administrators, SYSTEM and TrustedInstaller may have (F) or (M); Users must have (RX) or (R) only.",
-      "Then, in a normal terminal:  claude plugin list --json   (glassbox@glassbox-ai shows \"enabled\": true)  and  glassbox doctor",
+      "In the last output, only Administrators, SYSTEM and TrustedInstaller may have (F) or (M); Users may have (RX) or (R) only.",
+      "Then, in a normal terminal:  glassbox doctor",
     ];
   }
-  const owner = platform === "darwin" ? "root:wheel" : "root:root";
+  const [owner, group] = platform === "darwin" ? ["root", "wheel"] : ["root", "root"];
   return [
     "In a terminal, run (you'll be asked for your password):",
     `sudo mkdir -p "${path.posix.dirname(drop)}" "${dir}"`,
-    `sudo cp -R "${pluginDir}/." "${dir}/"`,
-    `sudo chown -R ${owner} "${dir}" && sudo chmod -R go-w "${dir}"`,
-    `sudo install -m 644 -o ${owner.split(":")[0]} -g ${owner.split(":")[1]} "${generated}" "${drop}"`,
-    `ls -l "${drop}"   (owner root, mode -rw-r--r--)`,
-    "Then:  claude plugin list --json   (glassbox@glassbox-ai shows \"enabled\": true)  and  glassbox doctor",
+    `sudo cp -R "$(npm root -g)/@glassbox-ai/plugin/." "${dir}/"`,
+    `sudo chown -R ${owner}:${group} "${dir}" && sudo chmod -R go-w "${dir}"`,
+    `sudo install -m 644 -o ${owner} -g ${group} "$HOME/.glassbox/hardened/50-glassbox.json" "${drop}"`,
+    `ls -l "${drop}"   (the owner should be ${owner} and the mode -rw-r--r--)`,
+    "Then:  glassbox doctor",
   ];
 }
 
-export async function hardenedCommand(c: CliCtx, d: Deps): Promise<number> {
+export function hardenedCommand(c: CliCtx): number {
   const platform = c.hook.platform;
-  const generated = gb(c, "hardened", "50-glassbox.json");
-  writeOwnerFile(generated, JSON.stringify(managedSettings(platform), null, 2) + "\n");
+  writeOwnerFile(gb(c, "hardened", "50-glassbox.json"), JSON.stringify(managedSettings(platform), null, 2) + "\n");
   makeOwnerOnly(c.hook.glassboxHome, platform);
-  c.write(messages.hardenedIntro(shown(generated, 300)));
-  for (const line of hardenedSteps(platform, d.pluginDir, generated)) c.write(`  ${line}\n`);
+  c.write(messages.hardenedIntro("~/.glassbox/hardened/50-glassbox.json"));
+  for (const line of hardenedSteps(platform)) c.write(`  ${line}\n`);
   c.write(messages.hardenedNotes());
   return 0;
 }
@@ -192,7 +204,7 @@ async function postJson(d: Deps, url: string, body: unknown, token?: string): Pr
     method: "POST",
     headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify(body),
-    redirect: "error",
+    redirect: "error", // never follow: a redirect could send the pairing or the token elsewhere
     signal: AbortSignal.timeout(30_000),
   });
   let json: unknown;
@@ -203,18 +215,18 @@ async function postJson(d: Deps, url: string, body: unknown, token?: string): Pr
 export async function loginCommand(c: CliCtx, d: Deps, serverArg?: string): Promise<number> {
   const cfg = readJsonFile(gb(c, "config.json"));
   const server = (serverArg ?? cfg["server"]) as unknown;
-  if (!v.is(ServerUrl, server)) { c.write(messages.loginFailed("give the server address with --server https://…")); return 1; }
+  if (!v.is(ServerUrl, server)) { c.write(messages.loginNoServer()); return 1; }
   if (!(await human(c, "login")).ok) return 1;
   const base = server.replace(/\/+$/, "");
-  const req: PairStartRequest = { deviceName: d.deviceName.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 64) || "computer", platform: c.hook.platform, pluginVersion: d.pluginVersion };
+  const req: PairStartRequest = { deviceName: d.deviceName.replace(CONTROL, "").slice(0, 64) || "computer", platform: c.hook.platform, pluginVersion: d.pluginVersion };
   let start: v.InferOutput<typeof PairStartResponse>;
   try {
     const r = await postJson(d, `${base}/api/v1/devices/pair/start`, req);
     const p = v.safeParse(PairStartResponse, r.json);
-    if (r.status !== 200 || !p.success) { c.write(messages.loginFailed(`the server answered ${r.status}`)); return 1; }
+    if (r.status !== 200 || !p.success) { c.write(messages.loginServerError(r.status)); return 1; }
     start = p.output;
   } catch {
-    c.write(messages.loginFailed("the server can't be reached"));
+    c.write(messages.loginUnreachable());
     return 1;
   }
   c.write(messages.loginCode(start.userCode, shown(start.verificationUri, 300)));
@@ -245,22 +257,26 @@ export async function loginCommand(c: CliCtx, d: Deps, serverArg?: string): Prom
   return 1;
 }
 
-export async function logoutCommand(c: CliCtx, d: Deps): Promise<number> {
+async function revokeAndDelete(c: CliCtx, d: Deps): Promise<boolean> {
   const keyFile = gb(c, "device.key");
-  if (!fs.existsSync(keyFile)) { c.write(messages.notLoggedIn()); return 0; }
-  if (!(await human(c, "logout")).ok) return 1;
   const token = fs.readFileSync(keyFile, "utf8").trim();
   const server = readJsonFile(gb(c, "config.json"))["server"];
-  let serverOk = false;
+  let ok = false;
   if (v.is(ServerUrl, server)) {
-    try { serverOk = (await postJson(d, `${server.replace(/\/+$/, "")}/api/v1/devices/revoke`, {}, token)).status === 200; } catch { serverOk = false; }
+    try { ok = (await postJson(d, `${server.replace(/\/+$/, "")}/api/v1/devices/revoke`, {}, token)).status === 200; } catch { ok = false; }
   }
   fs.rmSync(keyFile, { force: true });
-  c.write(messages.logoutDone(serverOk));
+  return ok;
+}
+
+export async function logoutCommand(c: CliCtx, d: Deps): Promise<number> {
+  if (!fs.existsSync(gb(c, "device.key"))) { c.write(messages.notLoggedIn()); return 0; }
+  if (!(await human(c, "logout")).ok) return 1;
+  c.write(messages.logoutDone(await revokeAndDelete(c, d)));
   return 0;
 }
 
-// ── mode / status / tail ───────────────────────────────────────────────────────────────────
+// ── mode ───────────────────────────────────────────────────────────────────────────────────
 
 export async function modeCommand(c: CliCtx, mode: string): Promise<number> {
   if (!["autopilot", "balanced", "strict"].includes(mode)) { c.write(messages.modeUsage()); return 2; }
@@ -271,29 +287,92 @@ export async function modeCommand(c: CliCtx, mode: string): Promise<number> {
   return 0;
 }
 
+// ── allow --last [--session] ───────────────────────────────────────────────────────────────
+
+const FLOOR: ReadonlySet<string> = new Set(HARD_FLOOR_TAGS);
+
+function ago(atIso: string, nowMs: number): string {
+  const t = Date.parse(atIso);
+  if (Number.isNaN(t)) return "earlier";
+  const m = Math.max(0, Math.round((nowMs - t) / 60_000));
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} minute${m === 1 ? "" : "s"} ago`;
+  const h = Math.round(m / 60);
+  return h < 48 ? `${h} hour${h === 1 ? "" : "s"} ago` : `${Math.round(m / 1440)} days ago`;
+}
+
+const sessionFolder = (c: CliCtx, sessionId: string) =>
+  gb(c, "sessions", /^[A-Za-z0-9_-]{1,128}$/.test(sessionId) ? sessionId : `h${crypto.createHash("sha256").update(sessionId).digest("hex").slice(0, 40)}`);
+
+function readArray(file: string): Record<string, unknown>[] {
+  try {
+    const x: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+    return Array.isArray(x) ? x.filter(isPlainRecord) : [];
+  } catch {
+    return [];
+  }
+}
+
+function dedupe(xs: Record<string, unknown>[], key: (x: Record<string, unknown>) => string): Record<string, unknown>[] {
+  const seen = new Set<string>();
+  return xs.filter((x) => { const k = key(x); if (seen.has(k)) return false; seen.add(k); return true; });
+}
+
+/** `glassbox allow --last [--session]`: stop asking about actions like the last one the user approved. */
+export async function allowCommand(c: CliCtx, d: Pick<Deps, "now">, session: boolean): Promise<number> {
+  const last = readLastApproved(c.hook.glassboxHome);
+  if (!last) { c.write(messages.allowNothing()); return 0; }
+  const rawWhat = last.summary["cmd"] ?? last.summary["path"] ?? last.summary["host"];
+  const project = shown(last.projectLabel || "this project", 64);
+  c.write(messages.allowShow(shown(last.toolName, 64), typeof rawWhat === "string" ? shown(rawWhat, 80) : "", project, ago(last.at, d.now())));
+  const liftable = last.actionTags.filter((t) => !FLOOR.has(t));
+  if (liftable.length === 0) { c.write(messages.allowOnlyRisky()); return 0; }
+  const dir = sessionFolder(c, last.sessionId);
+  if (session && !fs.existsSync(dir)) { c.write(messages.allowSessionGone()); return 0; }
+  c.write(session ? messages.allowWillSession() : messages.allowWillProject(project));
+  if (liftable.length < last.actionTags.length) c.write(messages.allowStillAsks());
+  if (!(await human(c, session ? "allow --last --session" : "allow --last")).ok) return 1;
+
+  const createdAt = new Date(d.now()).toISOString();
+  if (session) {
+    const file = path.join(dir, "grants.json");
+    const add = liftable.map((actionTag: ActionTag) => ({ sessionId: last.sessionId, serverId: last.serverId, toolName: last.toolName, actionTag, createdAt }));
+    writeOwnerFile(file, JSON.stringify(dedupe([...readArray(file), ...add], (g) => `${String(g["sessionId"])}|${String(g["serverId"])}|${String(g["toolName"])}|${String(g["actionTag"])}`).slice(-200)));
+    c.write(messages.allowDoneSession());
+  } else {
+    const file = gb(c, "remembered.json");
+    const add = liftable.map((actionTag: ActionTag) => ({ projectIdHash: last.projectIdHash, serverId: last.serverId, toolName: last.toolName, actionTag, createdAt }));
+    writeOwnerFile(file, JSON.stringify(dedupe([...readArray(file), ...add], (r) => `${String(r["projectIdHash"])}|${String(r["serverId"])}|${String(r["toolName"])}|${String(r["actionTag"])}`).slice(-1000)));
+    c.write(messages.allowDoneProject(project));
+  }
+  makeOwnerOnly(c.hook.glassboxHome, c.hook.platform);
+  return 0;
+}
+
+// ── status / tail ──────────────────────────────────────────────────────────────────────────
+
 const countFiles = (dir: string, ext: string) => { try { return fs.readdirSync(dir).filter((n) => n.endsWith(ext)).length; } catch { return 0; } };
 
 export function statusCommand(c: CliCtx): number {
+  const S = messages.status;
   const cfg = readJsonFile(gb(c, "config.json"));
-  const loggedIn = fs.existsSync(gb(c, "device.key"));
-  const revoked = fs.existsSync(gb(c, "revoked.json"));
   const reviews = listSettingsReviews(c.hook, c.projectRoot);
   const dropped = readJsonFile(gb(c, "spool", "dropped.json"))["count"];
-  let lastUpload = "never";
+  let lastSent = S.never;
   try {
     const lines = fs.readFileSync(gb(c, "logs", "uploader.log"), "utf8").trim().split("\n").reverse();
     const sent = lines.map((l) => { try { return JSON.parse(l) as Record<string, unknown>; } catch { return {}; } }).find((e) => e["event"] === "sent");
-    if (sent && typeof sent["ts"] === "string") lastUpload = sent["ts"];
+    if (sent && typeof sent["ts"] === "string") lastSent = shown(sent["ts"], 40);
   } catch { /* none */ }
   const rows: [string, string][] = [
-    ["Mode", typeof cfg["mode"] === "string" ? cfg["mode"] : "balanced"],
-    ["Connected", revoked ? "no (this computer was disconnected on the website)" : loggedIn ? `yes (${shown(cfg["server"] ?? "", 120)})` : "no"],
-    ["Strict mode", reviews.unsafe ? "yes (review records can't be trusted)" : reviews.reviews.length > 0 ? `yes: ${reviews.reviews.length} settings change(s) waiting for  glassbox confirm-settings` : "no"],
-    ["Waiting to upload", `${countFiles(gb(c, "spool"), ".jsonl")} file(s) in the spool, ${countFiles(gb(c, "outbox"), ".json")} batch(es) ready`],
-    ["Dropped (spool full)", String(typeof dropped === "number" ? dropped : 0)],
-    ["Last upload", lastUpload],
+    [S.mode, typeof cfg["mode"] === "string" ? shown(cfg["mode"], 20) : "balanced"],
+    [S.account, fs.existsSync(gb(c, "revoked.json")) ? S.disconnected : fs.existsSync(gb(c, "device.key")) ? S.yes : S.no],
+    [S.asking, reviews.unsafe ? S.askingUntrusted : reviews.reviews.length > 0 ? S.askingBecause(reviews.reviews.length) : S.no],
+    [S.waiting, S.waitingCount(countFiles(gb(c, "spool"), ".jsonl"), countFiles(gb(c, "outbox"), ".json"))],
+    [S.lost, String(typeof dropped === "number" ? dropped : 0)],
+    [S.lastSent, lastSent],
   ];
-  for (const [k, val] of rows) c.write(`${k.padEnd(22)} ${val}\n`);
+  for (const [k, val] of rows) c.write(`${k.padEnd(34)} ${val}\n`);
   return 0;
 }
 
@@ -313,11 +392,9 @@ export function tailLines(home: string, n = 30): string[] {
   }
   events.sort((a, b) => a.ts.localeCompare(b.ts));
   return events.slice(-n).map((e) => {
-    const time = e.ts.slice(11, 19);
     const what = e.summary.cmd ?? e.summary.path ?? e.summary.host ?? e.summary.toolName ?? "";
-    const tool = e.tool?.name ?? e.kind;
     const result = e.outcome ?? e.appliedAs ?? e.verdict ?? "";
-    return `${time}  ${shown(tool, 30).padEnd(12)} ${shown(what, 80)}${result ? `  → ${shown(result, 30)}` : ""}`;
+    return `${e.ts.slice(11, 19)}  ${shown(e.tool?.name ?? e.kind, 30).padEnd(12)} ${shown(what, 80)}${result ? `  → ${shown(result, 30)}` : ""}`;
   });
 }
 
@@ -326,80 +403,120 @@ export function tailCommand(c: CliCtx, n = 30): number {
   return 0;
 }
 
-// ── doctor / uninstall ─────────────────────────────────────────────────────────────────────
+// ── doctor ─────────────────────────────────────────────────────────────────────────────────
 
 export interface DoctorCheck { ok: boolean; label: string; detail: string }
 
+/**
+ * Run the installed hook the way Claude Code does (node from PATH), with a harmless Read request
+ * in a throwaway folder. With the `*` matcher and onFailure "block", a hook that crashes makes
+ * Claude Code block every tool, even Read, so this is the first thing to know.
+ */
+export function hookHealth(d: Deps): "ok" | "missing" | "crash" | "slow" | "output" {
+  const bundle = path.join(d.pluginDir, "bundle", "hook.mjs");
+  if (!fs.existsSync(bundle)) return "missing";
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "glassbox-doctor-"));
+  try {
+    const payload = {
+      session_id: "00000000-0000-4000-8000-00000000d0c7", transcript_path: "", cwd: tmp, hook_event_name: "PreToolUse",
+      tool_name: "Read", tool_input: { file_path: path.join(tmp, "x.txt") }, tool_use_id: "toolu_glassboxdoctor",
+    };
+    const r = d.node([bundle, "pre", "--home", tmp], JSON.stringify(payload), 10_000);
+    if (r.timedOut) return "slow";
+    if (r.status !== 0) return "crash";
+    if (r.stdout.trim() === "") return "ok";
+    try {
+      return v.is(PreToolUseOutput, JSON.parse(r.stdout)) ? "ok" : "output";
+    } catch {
+      return "output";
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 export function doctorChecks(c: CliCtx, d: Deps): DoctorCheck[] {
+  const D = messages.doctor;
   const checks: DoctorCheck[] = [];
+  const add = (ok: boolean, label: string, detail: string) => { checks.push({ ok, label, detail }); };
+
   const ver = d.claude(["--version"]);
   const verOk = ver.status === 0 && versionAtLeast(ver.stdout, MIN_CLAUDE_CODE);
-  checks.push({ ok: verOk, label: "Claude Code version", detail: verOk ? shown(ver.stdout.trim(), 60) : `partially protected: Claude Code ${MIN_CLAUDE_CODE} or later is needed so a crashed check blocks the action` });
-  const list = d.claude(["plugin", "list", "--json"]);
+  add(verOk, D.claudeLabel, verOk ? D.claudeOk(shown(/(\d+\.\d+\.\d+)/.exec(ver.stdout)?.[1] ?? "", 20)) : D.claudeOld(MIN_CLAUDE_CODE));
+
   let enabled: boolean;
   try {
-    const arr: unknown = JSON.parse(list.stdout);
+    const arr: unknown = JSON.parse(d.claude(["plugin", "list", "--json"]).stdout);
     enabled = Array.isArray(arr) && arr.some((p) => isPlainRecord(p) && p["id"] === PLUGIN_ID && p["enabled"] === true);
   } catch { enabled = false; }
-  checks.push({ ok: enabled, label: "Glassbox plugin", detail: enabled ? "installed and enabled" : "not installed or turned off: run  glassbox install" });
-  let acl: { ownerOnly: boolean; problems: string[] };
-  try { acl = checkOwnerOnly(c.hook.glassboxHome, c.hook.platform); } catch { acl = { ownerOnly: false, problems: ["couldn't be checked"] }; }
-  checks.push({ ok: acl.ownerOnly, label: "~/.glassbox permissions", detail: acl.ownerOnly ? "only you can read or change it" : `${acl.problems.slice(0, 3).map((p) => shown(p, 200)).join("; ")}: run  glassbox doctor --fix` });
-  const unapproved = settingsFiles(c.hook, c.projectRoot).filter((f) => fs.existsSync(f.path) && !hasSettingsSnapshot(c.hook, f.path));
-  checks.push({ ok: unapproved.length === 0, label: "Settings approved", detail: unapproved.length === 0 ? "every settings file has an approved version" : `${unapproved.length} file(s) not approved yet: run  glassbox doctor --fix` });
+  add(enabled, D.pluginLabel, enabled ? D.pluginOk : D.pluginOff);
+
+  const nodeV = d.node(["--version"], "", 10_000);
+  const nodeOk = nodeV.status === 0 && versionAtLeast(nodeV.stdout, MIN_NODE);
+  add(nodeOk, D.nodeLabel, nodeOk ? D.nodeOk(shown(nodeV.stdout.trim(), 20)) : D.nodeMissing(MIN_NODE));
+
+  const health = hookHealth(d);
+  const why = { missing: D.hookWhyMissing, crash: D.hookWhyCrash, slow: D.hookWhySlow, output: D.hookWhyOutput } as const;
+  add(health === "ok", D.hookLabel, health === "ok" ? D.hookOk : D.hookBroken(why[health]));
+
+  let folderOk: boolean;
+  try { folderOk = checkOwnerOnly(c.hook.glassboxHome, c.hook.platform).ownerOnly; } catch { folderOk = false; }
+  add(folderOk, D.folderLabel, folderOk ? D.folderOk : D.folderBad);
+
+  const unapproved = settingsFiles(c.hook, c.projectRoot).filter((f) => fs.existsSync(f.path) && !hasSettingsSnapshot(c.hook, f.path)).length;
+  add(unapproved === 0, D.approvedLabel, unapproved === 0 ? D.approvedOk : D.approvedMissing(unapproved));
+
   const reviews = listSettingsReviews(c.hook, c.projectRoot);
-  checks.push({ ok: !reviews.unsafe && reviews.reviews.length === 0, label: "Strict mode", detail: reviews.reviews.length === 0 && !reviews.unsafe ? "off" : "on: run  glassbox confirm-settings" });
-  checks.push({ ok: !fs.existsSync(gb(c, "revoked.json")), label: "Connection", detail: fs.existsSync(gb(c, "revoked.json")) ? "this computer was disconnected on the website: run  glassbox login" : fs.existsSync(gb(c, "device.key")) ? "connected" : "not connected (optional)" });
+  const quiet = !reviews.unsafe && reviews.reviews.length === 0;
+  add(quiet, D.reviewLabel, quiet ? D.reviewOk : D.reviewWaiting);
+
+  const revoked = fs.existsSync(gb(c, "revoked.json"));
+  add(!revoked, D.accountLabel, revoked ? D.accountRevoked : fs.existsSync(gb(c, "device.key")) ? D.accountConnected : D.accountNone);
+
   const sums = path.join(d.pluginDir, "SHA256SUMS");
   if (fs.existsSync(sums)) {
     const bad: string[] = [];
+    const root = path.resolve(d.pluginDir);
     for (const line of fs.readFileSync(sums, "utf8").split("\n")) {
       const m = /^([0-9a-f]{64}) [ *](.+)$/.exec(line.trim());
       if (!m) continue;
       const rel = m[2] as string;
-      const file = path.resolve(d.pluginDir, rel);
-      if (!file.startsWith(path.resolve(d.pluginDir) + path.sep)) { bad.push(rel); continue; }
+      const file = path.resolve(root, rel);
+      if (!file.startsWith(root + path.sep)) { bad.push(rel); continue; }
       try { if (crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex") !== m[1]) bad.push(rel); } catch { bad.push(rel); }
     }
-    checks.push({ ok: bad.length === 0, label: "Plugin files", detail: bad.length === 0 ? "match SHA256SUMS (the list itself is only as trustworthy as where you installed from)" : `changed since install: ${bad.slice(0, 5).map((b) => shown(b, 100)).join(", ")}` });
+    add(bad.length === 0, D.filesLabel, bad.length === 0 ? D.filesOk : D.filesChanged(bad.length, bad.slice(0, 5).map((b) => shown(b, 100)).join(", ")));
   }
   return checks;
 }
 
 export async function doctorCommand(c: CliCtx, d: Deps, fix: boolean): Promise<number> {
+  const D = messages.doctor;
   const checks = doctorChecks(c, d);
-  for (const ch of checks) c.write(`${ch.ok ? "ok " : "!! "} ${ch.label.padEnd(24)} ${ch.detail}\n`);
+  for (const ch of checks) c.write(ch.ok ? D.ok(ch.label, ch.detail) : D.bad(ch.label, ch.detail));
+  c.write(checks.every((ch) => ch.ok) ? D.allGood() : D.fixThese());
   if (!fix) return checks.every((ch) => ch.ok) ? 0 : 1;
-  // Tightening permissions is harmless whoever asks; approving settings goes through the second lock.
+  // Making the folder private again is harmless whoever asks; approving settings needs the confirmation step.
   makeOwnerOnly(c.hook.glassboxHome, c.hook.platform);
-  c.write(messages.installStep("Made ~/.glassbox readable only by you."));
-  const r = await firstRunSummary(c, "doctor --fix");
-  return r === "declined" ? 1 : 0;
+  c.write(D.fixFolderDone());
+  return (await firstRunSummary(c, "doctor --fix")) === "declined" ? 1 : 0;
 }
+
+// ── uninstall ──────────────────────────────────────────────────────────────────────────────
 
 export async function uninstallCommand(c: CliCtx, d: Deps): Promise<number> {
   if (!(await human(c, "uninstall")).ok) return 1;
   for (const args of [["plugin", "uninstall", PLUGIN_ID, "--scope", "user"], ["plugin", "marketplace", "remove", MARKETPLACE]]) d.claude(args);
-  const sp = userSettings(c);
+  const settingsPath = userSettings(c);
   try {
-    const b = readSettingsFile(sp);
+    const b = readSettingsFile(settingsPath);
     const p = b ? parseSettingsBytes(b) : null;
     if (p?.ok && isPlainRecord(p.value["extraKnownMarketplaces"]) && Object.hasOwn(p.value["extraKnownMarketplaces"], MARKETPLACE)) {
       const markets = Object.fromEntries(Object.entries(p.value["extraKnownMarketplaces"]).filter(([k]) => k !== MARKETPLACE));
-      fs.writeFileSync(sp, JSON.stringify({ ...p.value, extraKnownMarketplaces: markets }, null, 2) + "\n");
+      fs.writeFileSync(settingsPath, JSON.stringify({ ...p.value, extraKnownMarketplaces: markets }, null, 2) + "\n");
     }
   } catch { /* leave it */ }
-  if (fs.existsSync(gb(c, "device.key"))) await logoutAfterHuman(c, d);
-  c.write(messages.uninstallDone(shown(c.hook.glassboxHome, 300)));
+  if (fs.existsSync(gb(c, "device.key"))) await revokeAndDelete(c, d);
+  c.write(messages.uninstallDone());
   return 0;
-}
-
-async function logoutAfterHuman(c: CliCtx, d: Deps): Promise<void> {
-  const keyFile = gb(c, "device.key");
-  const token = fs.readFileSync(keyFile, "utf8").trim();
-  const server = readJsonFile(gb(c, "config.json"))["server"];
-  if (v.is(ServerUrl, server)) {
-    try { await postJson(d, `${server.replace(/\/+$/, "")}/api/v1/devices/revoke`, {}, token); } catch { /* best effort */ }
-  }
-  fs.rmSync(keyFile, { force: true });
 }

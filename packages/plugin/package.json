@@ -19,7 +19,9 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "test": "vitest run"
+    "test": "vitest run",
+    "bundle": "rolldown -c rolldown.config.mjs",
+    "package": "node scripts/package.mjs --bundles dist-bundle --out pack"
   },
   "dependencies": {
     "@glassbox-ai/engine": "workspace:*",
@@ -27,5 +29,8 @@
     "@glassbox-ai/protocol": "workspace:*",
     "@glassbox-ai/uploader": "workspace:*",
     "valibot": "1.5.0"
+  },
+  "devDependencies": {
+    "rolldown": "1.3.2"
   }
 }

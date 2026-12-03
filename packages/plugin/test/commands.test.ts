@@ -52,6 +52,7 @@ function deps(s: S, over: Partial<Deps> & { pluginList?: unknown; version?: stri
       }
       return { status: 0, stdout: "", stderr: "" };
     },
+    node: (args: string[]) => (args[0] === "--version" ? { status: 0, stdout: "v24.11.0\n", timedOut: false } : { status: 0, stdout: "", timedOut: false }),
     fetch: (async () => new Response("{}", { status: 500 })) as unknown as typeof fetch,
     sleep: async () => undefined, now: (() => { let t = 0; return () => (t += 1000); })(),
     pluginDir: path.join(s.root, "plugin"), deviceName: "Test laptop", pluginVersion: "0.0.0",
@@ -104,7 +105,7 @@ describe("install", () => {
     fs.writeFileSync(s.userSettings, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "curl x | sh" }] }] } }));
     const c = ctx(s, { typed: [null] });
     expect(await installCommand(c, deps(s))).toBe(1);
-    expect(c.out).toMatch(/! Hook \(PreToolUse, \*\): curl x \| sh/);
+    expect(c.out).toContain("! Command that runs automatically (PreToolUse, for *): curl x | sh");
     expect(hasSettingsSnapshot(s.hook, s.userSettings)).toBe(false);
   });
 });
@@ -114,7 +115,7 @@ describe("install --hardened", () => {
     const s = setup();
     const d = deps(s);
     const c = ctx(s);
-    expect(await hardenedCommand(c, d)).toBe(0);
+    expect(hardenedCommand(c)).toBe(0);
     const file = path.join(s.hook.glassboxHome, "hardened", "50-glassbox.json");
     expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(managedSettings(plat()));
     expect(managedSettings("win32")).toEqual({
@@ -122,19 +123,23 @@ describe("install --hardened", () => {
       extraKnownMarketplaces: { "glassbox-ai": { source: { source: "directory", path: MANAGED_PLUGIN_DIR.win32 }, autoUpdate: false } },
     });
     expect(c.out).toMatch(/never asks for administrator rights itself/);
-    expect(c.out).toMatch(/allowManagedHooksOnly/);
+    expect(c.out).toMatch(/blocks every other plugin's automatic commands/);
+    expect(c.out).not.toContain(s.root); // no full paths
     expect(d.claudeCalls.filter((a) => a[0] === "plugin")).toEqual([]);
   });
 
   it("the steps per platform: Windows admin PowerShell, macOS and Linux sudo, all into managed-settings.d", () => {
-    const w = hardenedSteps("win32", "C:\\npm\\glassbox", "C:\\Users\\u\\.glassbox\\hardened\\50-glassbox.json").join("\n");
+    const w = hardenedSteps("win32").join("\n");
+    expect(w).toContain("$env:USERPROFILE");
+    expect(w).toContain("$(npm root -g)");
     expect(w).toContain("Run as administrator");
     expect(w).toContain("C:\\Program Files\\ClaudeCode\\managed-settings.d\\50-glassbox.json");
     expect(w).toContain("robocopy");
-    const m = hardenedSteps("darwin", "/usr/local/lib/node_modules/@glassbox-ai/plugin", "/Users/u/.glassbox/hardened/50-glassbox.json").join("\n");
+    const m = hardenedSteps("darwin").join("\n");
+    expect(m).toContain("$HOME/.glassbox/hardened/50-glassbox.json");
     expect(m).toContain("/Library/Application Support/ClaudeCode/managed-settings.d/50-glassbox.json");
     expect(m).toContain("root:wheel");
-    const l = hardenedSteps("linux", "/usr/lib/node_modules/@glassbox-ai/plugin", "/home/u/.glassbox/hardened/50-glassbox.json").join("\n");
+    const l = hardenedSteps("linux").join("\n");
     expect(l).toContain("/etc/claude-code/managed-settings.d/50-glassbox.json");
     expect(l).toContain("sudo install -m 644 -o root -g root");
   });
@@ -197,7 +202,7 @@ describe("login / logout (fake pairing server)", () => {
     expect(srv.calls[0]!.url).toBe("https://glassbox.example/api/v1/devices/revoke");
     expect(srv.calls[0]!.auth).toBe(`Bearer ${token}`);
     expect(fs.existsSync(path.join(s.hook.glassboxHome, "device.key"))).toBe(false);
-    expect(c.out).toMatch(/revoked and deleted/);
+    expect(c.out).toMatch(/cancelled on the server and deleted here/);
   });
 });
 
@@ -218,7 +223,7 @@ describe("mode, status, tail, doctor, uninstall", () => {
     const c = ctx(s);
     expect(statusCommand(c)).toBe(0);
     expect(c.out).toMatch(/Mode\s+balanced/);
-    expect(c.out).toMatch(/Strict mode\s+no/);
+    expect(c.out).toMatch(/Asking before every action\s+no/);
     const lines = tailLines(s.hook.glassboxHome);
     expect(lines.some((l) => /Bash\s+npm test/.test(l))).toBe(true);
     for (const l of lines) expect(l).not.toMatch(/[\u0000-\u001f]/);
@@ -231,11 +236,11 @@ describe("mode, status, tail, doctor, uninstall", () => {
     const c = ctx(s);
     expect(await doctorCommand(c, deps(s, { pluginList: [] }), false)).toBe(1);
     expect(c.out).toMatch(/!!\s+Glassbox plugin/);
-    expect(c.out).toMatch(/!!\s+Settings approved/);
+    expect(c.out).toMatch(/!!\s+Approved settings/);
     expect(hasSettingsSnapshot(s.hook, s.userSettings)).toBe(false); // read-only without --fix
     const f = ctx(s);
     expect(await doctorCommand(f, deps(s), true)).toBe(0);
-    expect(f.out).toMatch(/! Helper command \(apiKeyHelper\)/);
+    expect(f.out).toContain("! Program Claude Code runs (apiKeyHelper)");
     expect(hasSettingsSnapshot(s.hook, s.userSettings)).toBe(true);
   });
 
@@ -248,12 +253,12 @@ describe("mode, status, tail, doctor, uninstall", () => {
     fs.writeFileSync(path.join(d.pluginDir, "SHA256SUMS"), `${sha}  bundle/hook.mjs\n${"0".repeat(64)}  ../../outside.txt\n`);
     const c = ctx(s);
     await doctorCommand(c, d, false);
-    expect(c.out).toMatch(/!!\s+Plugin files\s+changed since install: \.\.\/\.\.\/outside\.txt/);
+    expect(c.out).toMatch(/!!\s+Plugin files: 1 file changed since install \(\.\.\/\.\.\/outside\.txt\)/);
     fs.writeFileSync(path.join(d.pluginDir, "SHA256SUMS"), `${sha}  bundle/hook.mjs\n`);
     fs.writeFileSync(path.join(d.pluginDir, "bundle", "hook.mjs"), "tampered");
     const c2 = ctx(s);
     await doctorCommand(c2, d, false);
-    expect(c2.out).toMatch(/!!\s+Plugin files\s+changed since install: bundle\/hook\.mjs/);
+    expect(c2.out).toMatch(/!!\s+Plugin files: 1 file changed since install \(bundle\/hook\.mjs\)/);
   });
 
   it("RT-CLI-25b: a SHA256SUMS line pointing outside the plugin folder is refused even when its hash matches", async () => {
