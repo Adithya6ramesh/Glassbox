@@ -136,9 +136,20 @@ const baseEntries = {
   eventId: EventId,
   ts: Timestamp,
   sessionId: SessionId,
-  kind: v.picklist(["session_start", "tool_pre", "tool_post", "session_stop", "session_end", "heartbeat", "degraded", "self_protection", "settings_change"]),
+  kind: v.picklist(["session_start", "tool_pre", "tool_post", "session_stop", "session_end", "heartbeat", "degraded", "self_protection", "settings_change", "prompt"]),
   callId: v.optional(CallId),
   outcome: v.optional(v.picklist(OUTCOMES)),
+  /** tool_post only: this call ran (or was refused) without a Glassbox check (PreToolUse didn't see it). */
+  unchecked: v.optional(v.literal(true)),
+  /**
+   * session_stop only: the turn's tool calls, counted from Claude Code's transcript, and how many
+   * of them Glassbox never checked. "unreadable": the transcript couldn't be read (no guess made).
+   */
+  turn: v.optional(v.object({
+    toolUses: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(100_000)),
+    unchecked: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(100_000)),
+    transcript: v.picklist(["read", "unreadable"]),
+  })),
   /** false when the engine asked for a result rewrite that wasn't applied (output flag off, or no known shape). */
   resultRewriteApplied: v.optional(v.boolean()),
   tool: v.optional(v.object({ name: Text(256), server: v.optional(Text(128)), builtin: v.boolean() })),
@@ -180,6 +191,8 @@ type Base = v.InferOutput<v.ObjectSchema<typeof baseEntries, undefined>>;
 const isToolKind = (e: Base) => (TOOL_KINDS as readonly string[]).includes(e.kind);
 const checkToolHasTool = (e: Base) => !isToolKind(e) || e.tool !== undefined;
 const checkOutcomeOnPost = (e: Base) => e.outcome === undefined || e.kind === "tool_post";
+const checkUncheckedOnPost = (e: Base) => e.unchecked === undefined || e.kind === "tool_post";
+const checkTurn = (e: Base) => e.turn === undefined || (e.kind === "session_stop" && e.turn.unchecked <= e.turn.toolUses);
 const checkDegraded = (e: Base) => e.degraded || e.degradedReasons === undefined;
 const checkSize = (e: Base) => utf8(JSON.stringify(e)) <= (e.content === undefined ? LIMITS.eventBytes : LIMITS.eventWithContentBytes);
 
@@ -192,6 +205,8 @@ export const SpoolEvent = v.pipe(
   v.object(baseEntries),
   v.check((e) => checkToolHasTool(e), "tool events need `tool`"),
   v.check((e) => checkOutcomeOnPost(e), "outcome only on tool_post"),
+  v.check((e) => checkUncheckedOnPost(e), "unchecked only on tool_post"),
+  v.check((e) => checkTurn(e), "turn counts only on session_stop, unchecked ≤ toolUses"),
   v.check((e) => checkDegraded(e), "degradedReasons without degraded"),
   v.check((e) => checkSize(e), "event too large"),
 );
@@ -201,6 +216,8 @@ export const EventEnvelope = v.pipe(
   v.object({ ...baseEntries, deviceSeq: v.pipe(v.number(), v.safeInteger(), v.minValue(0)) }),
   v.check((e) => checkToolHasTool(e), "tool events need `tool`"),
   v.check((e) => checkOutcomeOnPost(e), "outcome only on tool_post"),
+  v.check((e) => checkUncheckedOnPost(e), "unchecked only on tool_post"),
+  v.check((e) => checkTurn(e), "turn counts only on session_stop, unchecked ≤ toolUses"),
   v.check((e) => checkDegraded(e), "degradedReasons without degraded"),
   v.check((e) => checkSize(e), "event too large"),
 );

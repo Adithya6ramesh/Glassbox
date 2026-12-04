@@ -11,6 +11,7 @@ import { checkSettings, onConfigChange, SETTINGS_UNVERIFIED_REASON, type Setting
 import crypto from "node:crypto";
 import { Store, type PendingDecision } from "./store.js";
 import { summarize } from "./summary.js";
+import { turnCounts, type TurnCounts } from "./turn.js";
 
 /** The event name on the hook's command line (`glassbox-hook <event>`). */
 export const EVENT_ARGS = {
@@ -177,8 +178,17 @@ function handle(arg: HookEventArg, input: HookInput, env: HookEnv): Reply {
     case "PostToolUse": return handlePost(input, env);
     case "PostToolUseFailure": return record(() => handleFailure(input, env));
     case "PostToolBatch": return record(() => handleBatch(input, env));
-    case "Stop": return record(() => closeOpen(openSession(input, env), (p) => p.agentId === null, "session_stop"));
-    case "UserPromptSubmit": return record(() => closeOpen(openSession(input, env), (p) => p.agentId === null));
+    case "Stop": return record(() => {
+      const s = openSession(input, env);
+      // The turn's tool calls vs. the calls this hook checked (counts only; see turn.ts).
+      const turn = turnCounts(input.transcript_path, env, s.store.checkedCalls(input.session_id));
+      closeOpen(s, (p) => p.agentId === null, "session_stop", turn);
+    });
+    case "UserPromptSubmit": return record(() => {
+      const s = openSession(input, env);
+      closeOpen(s, (p) => p.agentId === null);
+      spool(s, [eventLine(s.base, { kind: "prompt" })]); // a marker only: never the prompt's text
+    });
     case "SubagentStop": return record(() => closeOpen(openSession(input, env), (p) => p.agentId === input.agent_id));
     case "SessionEnd": return record(() => {
       const s = openSession(input, env);
@@ -247,6 +257,8 @@ function handleConfigChange(input: Extract<HookInput, { hook_event_name: "Config
 
 function handlePre(input: Extract<HookInput, { hook_event_name: "PreToolUse" }>, env: HookEnv): Reply {
   const s = openSession(input, env);
+  // Remember that this call was checked (evidence for "protection may be off" is calls that weren't).
+  try { s.store.markChecked(input.session_id, input.tool_use_id); } catch { /* never blocks the check */ }
   const ctx = buildContext({
     sessionId: input.session_id, cwd: input.cwd, toolInput: input.tool_input, env, store: s.store, config: s.config,
     projectIdHash: s.base.project.idHash, remembered: s.remembered.rules, hardStopMs: HARD_STOP_MS.pre,
@@ -305,16 +317,20 @@ function handlePre(input: Extract<HookInput, { hook_event_name: "PreToolUse" }>,
 
 function postEvent(s: Session, p: PendingDecision | null, toolName: string, callId: string, outcome: Outcome, extra: {
   summary?: Record<string, unknown>; findings?: ReturnType<typeof findingsOf>; resultRewriteApplied?: boolean; engineMs?: number;
-  engineDegradedReasons?: readonly string[];
+  engineDegradedReasons?: readonly string[]; unchecked?: true;
 } = {}): string | null {
   return eventLine(s.base, {
     kind: "tool_post", callId: eventCallId(callId), outcome, tool: toolInfo(toolName),
     verdict: p?.verdict, appliedAs: p?.appliedAs, actionRisk: p?.actionRisk,
     summary: { ...(p?.summary ?? {}), ...(extra.summary ?? {}) },
     findings: extra.findings, resultRewriteApplied: extra.resultRewriteApplied, engineMs: extra.engineMs,
-    engineDegradedReasons: extra.engineDegradedReasons,
+    engineDegradedReasons: extra.engineDegradedReasons, unchecked: extra.unchecked,
   });
 }
+
+/** A call with no open decision that PreToolUse never saw either: it ran (or was refused) unchecked. */
+const uncheckedFlag = (s: Session, p: PendingDecision | null, callId: string): { unchecked?: true } =>
+  p === null && !s.store.wasChecked(s.input.session_id, callId) ? { unchecked: true } : {};
 
 /** CP-HOOK-001: the input that ran differs from the input Glassbox checked (another hook rewrote it). */
 function rewriteFinding(p: PendingDecision | null, toolInput: Record<string, unknown>) {
@@ -367,6 +383,7 @@ function handlePost(input: Extract<HookInput, { hook_event_name: "PostToolUse" }
       ...(resultRewriteApplied !== undefined ? { resultRewriteApplied } : {}),
       engineMs: d.elapsedMs,
       ...(d.degraded ? { engineDegradedReasons: d.degradedReasons } : {}),
+      ...uncheckedFlag(s, p, input.tool_use_id),
     })]);
   } catch {
     return reply;
@@ -387,7 +404,7 @@ function handleFailure(input: Extract<HookInput, { hook_event_name: "PostToolUse
   };
   const findings = rewriteFinding(p, input.tool_input);
   note({ callId: eventCallId(input.tool_use_id), outcome: "failed" });
-  spool(s, [postEvent(s, p, input.tool_name, input.tool_use_id, "failed", { summary, ...(findings.length ? { findings } : {}) })]);
+  spool(s, [postEvent(s, p, input.tool_name, input.tool_use_id, "failed", { summary, ...(findings.length ? { findings } : {}), ...uncheckedFlag(s, p, input.tool_use_id) })]);
 }
 
 /** A call that never ran: the PostToolBatch entry is the only trace, carrying the exact text Claude saw. */
@@ -403,7 +420,15 @@ function handleBatch(input: Extract<HookInput, { hook_event_name: "PostToolBatch
   for (const c of input.tool_calls) {
     if (typeof c.tool_response !== "string") continue; // it ran: PostToolUse already recorded it
     const p = s.store.takePending(input.session_id, c.tool_use_id);
-    if (p === null) continue;
+    if (p === null) {
+      // Never checked and never ran: record it (it used to be dropped).
+      const flag = uncheckedFlag(s, p, c.tool_use_id);
+      if (flag.unchecked) {
+        const summary = summarize(c.tool_name, c.tool_input, { cwd: input.cwd, homeDir: env.homeDir, caseInsensitive: env.platform !== "linux" });
+        lines.push(postEvent(s, null, c.tool_name, c.tool_use_id, "refused-not-run", { summary, ...flag }));
+      }
+      continue;
+    }
     lines.push(postEvent(s, p, c.tool_name, c.tool_use_id, batchOutcome(p, c.tool_response)));
   }
   if (lines.length > 0) note({ closed: lines.length });
@@ -418,10 +443,10 @@ export function closeOutcome(p: Pick<PendingDecision, "appliedAs" | "claudeCodeA
   return "unknown";
 }
 
-function closeOpen(s: Session, match: (p: PendingDecision) => boolean, kind?: "session_stop" | "session_end"): void {
+function closeOpen(s: Session, match: (p: PendingDecision) => boolean, kind?: "session_stop" | "session_end", turn?: TurnCounts): void {
   const open = s.store.takeAllPending(s.input.session_id, match);
   const lines = open.map((p) => postEvent(s, p, p.toolName, p.callId, closeOutcome(p)));
   if (open.length > 0) note({ closed: open.length });
-  if (kind) lines.push(eventLine(s.base, { kind }));
+  if (kind) lines.push(eventLine(s.base, { kind, ...(turn ? { turn } : {}) }));
   spool(s, lines);
 }
