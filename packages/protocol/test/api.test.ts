@@ -41,6 +41,13 @@ describe("PairPollResponse", () => {
   it("approved carries the device token once, with the device id", () => {
     expect(ok(PairPollResponse, { status: "approved", deviceToken: `gbx_${"A".repeat(40)}`, deviceId: "00000000-0000-4000-8000-000000000001" })).toBe(true);
   });
+  it("approved may name the account the device joined (shown to the user); an older server leaves it out", () => {
+    const base = { status: "approved", deviceToken: `gbx_${"A".repeat(40)}`, deviceId: "d-1" };
+    const p = v.parse(PairPollResponse, { ...base, accountName: "adithya6ramesh", tenantId: "x" });
+    expect(p).toEqual({ ...base, accountName: "adithya6ramesh" }); // unknown fields still stripped
+    expect(ok(PairPollResponse, base)).toBe(true);
+    for (const accountName of ["", "x".repeat(201), 42]) expect(ok(PairPollResponse, { ...base, accountName }), String(accountName).slice(0, 10)).toBe(false);
+  });
   it("the RFC 8628 errors", () => {
     for (const error of ["authorization_pending", "slow_down", "expired_token", "access_denied"]) expect(ok(PairPollResponse, { error }), error).toBe(true);
     expect(ok(PairPollResponse, { error: "something_else" })).toBe(false);

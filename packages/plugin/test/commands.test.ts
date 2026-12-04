@@ -175,6 +175,45 @@ describe("login / logout (fake pairing server)", () => {
     expect(JSON.parse(srv.calls[0]!.body)).toEqual({ deviceName: "Test laptop", platform: plat(), pluginVersion: "0.0.0" });
   });
 
+  it("after pairing, says which account the computer joined, with a way out, and status shows it", async () => {
+    const s = setup();
+    const srv = server([{ status: "approved", deviceToken: token, deviceId: "dev-1", accountName: "adithya6ramesh" }]);
+    const c = ctx(s);
+    expect(await loginCommand(c, deps(s, { fetch: srv.fetch }), "https://glassbox.example")).toBe(0);
+    expect(c.out).toContain("Connected to account adithya6ramesh.");
+    expect(c.out).toContain("If this isn't your account, run glassbox logout now.");
+    expect(JSON.parse(fs.readFileSync(path.join(s.hook.glassboxHome, "config.json"), "utf8"))).toMatchObject({ accountName: "adithya6ramesh" });
+    const st = ctx(s);
+    statusCommand(st);
+    expect(st.out).toMatch(/Connected to an account\s+yes: adithya6ramesh/);
+  });
+
+  it("an older server that sends no account name: the plain message, and no stale name from an earlier login", async () => {
+    const s = setup();
+    fs.mkdirSync(s.hook.glassboxHome, { recursive: true });
+    fs.writeFileSync(path.join(s.hook.glassboxHome, "config.json"), JSON.stringify({ accountName: "someone-else" }));
+    const srv = server([{ status: "approved", deviceToken: token, deviceId: "dev-1" }]);
+    const c = ctx(s);
+    expect(await loginCommand(c, deps(s, { fetch: srv.fetch }), "https://glassbox.example")).toBe(0);
+    expect(c.out).toMatch(/Connected\. This computer \(Test laptop\)/);
+    expect(c.out).not.toContain("someone-else");
+    expect(JSON.parse(fs.readFileSync(path.join(s.hook.glassboxHome, "config.json"), "utf8"))).not.toHaveProperty("accountName");
+  });
+
+  it("a hostile account name from the server can't repaint the terminal, in login or status", async () => {
+    const s = setup();
+    const srv = server([{ status: "approved", deviceToken: token, deviceId: "dev-1", accountName: "evil\u001b[2J\u001b]0;pwned\u0007‮man" }]);
+    const c = ctx(s);
+    expect(await loginCommand(c, deps(s, { fetch: srv.fetch }), "https://glassbox.example")).toBe(0);
+    const st = ctx(s);
+    statusCommand(st);
+    for (const out of [c.out, st.out]) {
+      expect(out).not.toMatch(/[\u001b\u0007‮]/);
+      expect(out).toContain("Connected");
+    }
+    expect(c.out).toContain("evil");
+  });
+
   it("RT-CLI-23: refused, expired, a plain-http server, or a reply that isn't the protocol shape: no token is stored", async () => {
     for (const [polls, srvUrl] of [[[{ error: "access_denied" }], "https://glassbox.example"], [[{ error: "expired_token" }], "https://glassbox.example"], [[], "http://glassbox.example"], [[{ status: "approved", deviceToken: "short", deviceId: "x" }, { error: "expired_token" }], "https://glassbox.example"]] as const) {
       const s = setup();

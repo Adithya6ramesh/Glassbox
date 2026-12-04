@@ -242,10 +242,12 @@ export async function loginCommand(c: CliCtx, d: Deps, serverArg?: string): Prom
     if ("status" in res) {
       makeOwnerOnly(c.hook.glassboxHome, c.hook.platform);
       writeOwnerFile(gb(c, "device.key"), res.deviceToken);
-      writeOwnerFile(gb(c, "config.json"), JSON.stringify({ ...cfg, server: base, deviceId: res.deviceId }, null, 2) + "\n");
+      // The account joined is remembered for `status`; a name from an earlier login never lingers.
+      const rest = Object.fromEntries(Object.entries(cfg).filter(([k]) => k !== "accountName"));
+      writeOwnerFile(gb(c, "config.json"), JSON.stringify({ ...rest, server: base, deviceId: res.deviceId, ...(res.accountName ? { accountName: res.accountName } : {}) }, null, 2) + "\n");
       fs.rmSync(gb(c, "revoked.json"), { force: true });
       makeOwnerOnly(c.hook.glassboxHome, c.hook.platform);
-      c.write(messages.loginDone(shown(req.deviceName, 64)));
+      c.write(res.accountName ? messages.loginDoneAccount(shown(res.accountName, 64), shown(req.deviceName, 64)) : messages.loginDone(shown(req.deviceName, 64)));
       return 0;
     }
     if (res.error === "authorization_pending") continue;
@@ -366,7 +368,8 @@ export function statusCommand(c: CliCtx): number {
   } catch { /* none */ }
   const rows: [string, string][] = [
     [S.mode, typeof cfg["mode"] === "string" ? shown(cfg["mode"], 20) : "balanced"],
-    [S.account, fs.existsSync(gb(c, "revoked.json")) ? S.disconnected : fs.existsSync(gb(c, "device.key")) ? S.yes : S.no],
+    [S.account, fs.existsSync(gb(c, "revoked.json")) ? S.disconnected : !fs.existsSync(gb(c, "device.key")) ? S.no
+      : typeof cfg["accountName"] === "string" && cfg["accountName"] !== "" ? S.yesAccount(shown(cfg["accountName"], 64)) : S.yes],
     [S.asking, reviews.unsafe ? S.askingUntrusted : reviews.reviews.length > 0 ? S.askingBecause(reviews.reviews.length) : S.no],
     [S.waiting, S.waitingCount(countFiles(gb(c, "spool"), ".jsonl"), countFiles(gb(c, "outbox"), ".json"))],
     [S.lost, String(typeof dropped === "number" ? dropped : 0)],
