@@ -96,6 +96,9 @@ export const messages = {
     `Then enter this code:  ${code}\n` +
     `Only confirm if the page shows this computer's name. Waiting… (press Ctrl+C to stop)\n`,
   loginDone: (name: string) => `Connected. This computer (${name}) now sends its Glassbox activity to your account.\n`,
+  loginDoneAccount: (account: string, name: string) =>
+    `Connected to account ${account}. This computer (${name}) now sends its Glassbox activity there.\n` +
+    `If this isn't your account, run glassbox logout now.\n`,
   loginDenied: () => `The connection was turned down on the website. Nothing was changed.\n`,
   loginExpired: () => `The code expired before it was confirmed. ${run("glassbox login")}\n`,
   loginNoServer: () => `Glassbox doesn't know which server to connect to. Run:  glassbox login --server https://<your Glassbox address>\n`,
@@ -130,6 +133,7 @@ export const messages = {
     lost: "Not sent: too many were waiting, so the oldest were dropped.",
     lastSent: "Last sent",
     yes: "yes",
+    yesAccount: (account: string) => `yes: ${account}`,
     no: "no",
     disconnected: "no: this computer was disconnected on the website",
     askingBecause: (n: number) => `yes: ${n} settings change${n === 1 ? " is" : "s are"} waiting for you (run  glassbox confirm-settings)`,

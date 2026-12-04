@@ -61,7 +61,13 @@ export const PairPollRequest = v.object({ deviceCode: DeviceCode });
 
 export const PAIR_ERRORS = ["authorization_pending", "slow_down", "expired_token", "access_denied"] as const;
 export const PairPollResponse = v.union([
-  v.object({ status: v.literal("approved"), deviceToken: DeviceToken, deviceId: DeviceId }),
+  v.object({
+    status: v.literal("approved"),
+    deviceToken: DeviceToken,
+    deviceId: DeviceId,
+    /** The account the device joined (shown to the user, escaped). Older servers leave it out. */
+    accountName: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(200))),
+  }),
   v.object({ error: v.picklist(PAIR_ERRORS) }),
 ]);
 export type PairPollResponse = v.InferOutput<typeof PairPollResponse>;
