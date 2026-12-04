@@ -1,0 +1,7 @@
+Deliberate sample for the invisible-character check (allow-listed on purpose).
+line 2: zero width space here>​<
+line 3: right-to-left override>‮<and pop>‬<
+line 4: isolate>⁦x⁩<
+line 5: control>< and DEL><
+line 6: fine: tab>	< emoji ok>❤️<
+line 7: tag character>󠁁<

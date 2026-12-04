@@ -14,6 +14,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  unicode:
+    # Invisible or direction-changing characters in any tracked file (scripts/check-unicode.mjs);
+    # files that need them on purpose are listed, with reasons, in .unicode-allowlist.
+    name: no hidden unicode
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: node scripts/check-unicode.mjs
+      - run: node --test scripts/check-unicode.test.mjs
+
   check:
     name: check (node ${{ matrix.node }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}

@@ -1,0 +1,5 @@
+# Files that contain invisible or direction-changing characters on purpose (scripts/check-unicode.mjs).
+# One path per line, with a reason. Everything else must write such characters as escapes.
+bench/public/dev.json  # benchmark corpus: inert attack data that hides text with these characters; never hand-edited
+scripts/fixtures/unicode-sample.txt  # the sample file the check's own tests read
+bench/corpus/manifests.mjs  # benchmark corpus definitions: inert attack data with these characters on purpose; never hand-edited

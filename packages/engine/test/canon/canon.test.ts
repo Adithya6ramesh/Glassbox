@@ -7,7 +7,7 @@ import { snapshot } from "../../src/intake/snapshot.js";
 
 describe("Unicode views (C4)", () => {
   it("visible strips zero-width and format characters and records them", () => {
-    const v = buildViews("ig​nore⁠ previous");
+    const v = buildViews("ig\u200bnore\u2060 previous");
     expect(v.visible.text).toBe("ignore previous");
     expect(v.facts.invisibles.map((x) => x.cp)).toEqual([0x200b, 0x2060]);
   });
@@ -38,17 +38,17 @@ describe("Unicode views (C4)", () => {
   });
 
   it("emoji ZWJ sequences and emoji variation selectors are not invisibles", () => {
-    const v = buildViews("dev 👩‍💻 love ❤️");
+    const v = buildViews("dev 👩\u200d💻 love ❤️");
     expect(v.facts.invisibles).toEqual([]);
   });
 
   it("bidi controls are recorded; LRM inside RTL text is not", () => {
-    expect(buildViews("abc‮dcba").facts.bidi.length).toBe(1);
-    expect(buildViews("שלום‏עולם").facts.bidi.length).toBe(0);
+    expect(buildViews("abc\u202edcba").facts.bidi.length).toBe(1);
+    expect(buildViews("שלום\u200fעולם").facts.bidi.length).toBe(0);
   });
 
   it("view offsets map back into the original string", () => {
-    const original = "x​​IGNORE me";
+    const original = "x\u200b\u200bIGNORE me";
     const v = buildViews(original);
     const i = v.norm.text.indexOf("ignore");
     const o = v.norm.toOriginal(i);
@@ -99,7 +99,7 @@ describe("strict JSON intake (C1–C2)", () => {
   });
 
   it("a BOM is stripped", () => {
-    expect(parseJsonStrict("﻿{\"a\":1}").value).toMatchObject({ a: 1 });
+    expect(parseJsonStrict("\ufeff{\"a\":1}").value).toMatchObject({ a: 1 });
   });
 
   it("malformed JSON is an issue, not a throw", () => {

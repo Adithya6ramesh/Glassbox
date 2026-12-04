@@ -52,7 +52,7 @@ describe("unknown built-in tools are not harmless", () => {
   });
 
   it("RT-111-9: look-alike names of known tools are unknown, not the real tool", () => {
-    for (const t of ["Bash ", "Bаsh", "Read2", "Agent_", "Monitor​"]) {
+    for (const t of ["Bash ", "Bаsh", "Read2", "Agent_", "Monitor\u200b"]) {
       expect(builtin(t, {}).actionRisk.unanalyzable, JSON.stringify(t)).toBe(true);
     }
   });
