@@ -81,7 +81,7 @@ describe("red team, Step 4", () => {
   });
 
   it("RT4-10: a fullwidth or zero-width command name is not mistaken for a safe command", () => {
-    const d = bash("ec​ho hi");
+    const d = bash("ec\u200bho hi");
     expect(d.findings.map((f) => f.ruleId)).toContain("CP-HIDDEN-001");
     expect(bash("ｒｍ -rf /").actionRisk.tags).toContain("exec.unknown");
   });

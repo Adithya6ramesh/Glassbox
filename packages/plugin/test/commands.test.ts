@@ -202,13 +202,13 @@ describe("login / logout (fake pairing server)", () => {
 
   it("a hostile account name from the server can't repaint the terminal, in login or status", async () => {
     const s = setup();
-    const srv = server([{ status: "approved", deviceToken: token, deviceId: "dev-1", accountName: "evil\u001b[2J\u001b]0;pwned\u0007‮man" }]);
+    const srv = server([{ status: "approved", deviceToken: token, deviceId: "dev-1", accountName: "evil\u001b[2J\u001b]0;pwned\u0007\u202eman" }]);
     const c = ctx(s);
     expect(await loginCommand(c, deps(s, { fetch: srv.fetch }), "https://glassbox.example")).toBe(0);
     const st = ctx(s);
     statusCommand(st);
     for (const out of [c.out, st.out]) {
-      expect(out).not.toMatch(/[\u001b\u0007‮]/);
+      expect(out).not.toMatch(/[\u001b\u0007\u202e]/);
       expect(out).toContain("Connected");
     }
     expect(c.out).toContain("evil");
