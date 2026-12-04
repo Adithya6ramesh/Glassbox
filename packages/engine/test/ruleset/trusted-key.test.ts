@@ -1,4 +1,6 @@
 // The production ruleset signing key (public half) embedded in the engine, and attacks on it.
+// Rotated in engine 0.1.5 (2026-12-04): gbx-2026-b replaces gbx-2026-a, whose passphrase was
+// lost; gbx-2026-a never signed anything, and is revoked as well as removed.
 // The private key is offline with the maintainer, so no test here can produce a valid
 // production signature: these tests check that nothing else is accepted.
 import { createHash } from "node:crypto";
@@ -9,7 +11,8 @@ import { EMBEDDED_TRUSTED_KEYS, REVOKED_KEY_IDS, loadRuleset } from "../../src/r
 import { jcs } from "../../src/util/jcs.js";
 
 const NOW = "2026-11-25T00:00:00Z";
-const PINNED_SHA256 = "67872a7dd309ddc3c7eb69e20a67125c77767673976bae97149ec782799f62a0";
+const PINNED_SHA256 = "548bfb342794814b719c5e52a28985b2440a444b86ed077ba867d2a4b97d5811"; // gbx-2026-b
+const OLD_A_SHA256 = "67872a7dd309ddc3c7eb69e20a67125c77767673976bae97149ec782799f62a0"; // gbx-2026-a, removed
 
 function envelope(sk: Uint8Array, keyId: string): string {
   const payload = {
@@ -23,20 +26,21 @@ function envelope(sk: Uint8Array, keyId: string): string {
 }
 
 describe("embedded trusted key", () => {
-  it("is exactly gbx-2026-a, a 32-byte Ed25519 key whose hash is pinned", () => {
-    expect(EMBEDDED_TRUSTED_KEYS.map((k) => k.keyId)).toEqual(["gbx-2026-a"]);
+  it("is exactly gbx-2026-b, a 32-byte Ed25519 key whose hash is pinned", () => {
+    expect(EMBEDDED_TRUSTED_KEYS.map((k) => k.keyId)).toEqual(["gbx-2026-b"]);
     const k = EMBEDDED_TRUSTED_KEYS[0]!;
     expect(k.publicKey.length).toBe(32);
     expect(createHash("sha256").update(k.publicKey).digest("hex")).toBe(PINNED_SHA256);
     expect(() => ed25519.Point.fromBytes(k.publicKey)).not.toThrow(); // a valid curve point
   });
 
-  it("no key is revoked yet", () => {
-    expect(REVOKED_KEY_IDS).toEqual([]);
+  it("gbx-2026-a is revoked, and its key bytes are gone from the trusted list", () => {
+    expect(REVOKED_KEY_IDS).toEqual(["gbx-2026-a"]);
+    for (const k of EMBEDDED_TRUSTED_KEYS) expect(createHash("sha256").update(k.publicKey).digest("hex")).not.toBe(OLD_A_SHA256);
   });
 
-  it("RT-KEY-1: a ruleset signed by another key under the name gbx-2026-a is rejected as tampered", () => {
-    const r = loadRuleset(envelope(ed25519.utils.randomSecretKey(), "gbx-2026-a"), { minSequence: 0, now: NOW });
+  it("RT-KEY-1: a ruleset signed by another key under the name gbx-2026-b is rejected as tampered", () => {
+    const r = loadRuleset(envelope(ed25519.utils.randomSecretKey(), "gbx-2026-b"), { minSequence: 0, now: NOW });
     expect(r.status).toBe("fallback");
     expect(r.degradedCause).toBe("tampered");
   });
@@ -47,7 +51,7 @@ describe("embedded trusted key", () => {
     const saved = exported.slice();
     try {
       exported.set(ed25519.getPublicKey(sk));
-      const r = loadRuleset(envelope(sk, "gbx-2026-a"), { minSequence: 0, now: NOW });
+      const r = loadRuleset(envelope(sk, "gbx-2026-b"), { minSequence: 0, now: NOW });
       expect(r.degradedCause).toBe("tampered");
     } finally {
       exported.set(saved);
@@ -61,7 +65,31 @@ describe("embedded trusted key", () => {
   });
 
   it("RT-KEY-4: an unknown keyId is rejected even if its signature is valid", () => {
-    expect(loadRuleset(envelope(ed25519.utils.randomSecretKey(), "gbx-2026-b"), { minSequence: 0, now: NOW }).degradedCause).toBe("tampered");
+    expect(loadRuleset(envelope(ed25519.utils.randomSecretKey(), "gbx-2026-c"), { minSequence: 0, now: NOW }).degradedCause).toBe("tampered");
+  });
+
+  it("RT-KEY-6: anything signed as gbx-2026-a is refused, even by a caller that passes gbx-2026-a back in as trusted", () => {
+    const sk = ed25519.utils.randomSecretKey();
+    const injected = [{ keyId: "gbx-2026-a", publicKey: ed25519.getPublicKey(sk) }];
+    const r = loadRuleset(envelope(sk, "gbx-2026-a"), { minSequence: 0, now: NOW, trustedKeys: injected });
+    expect(r.status).toBe("fallback");
+    expect(r.degradedCause).toBe("tampered");
+    // The same signature under another, non-revoked name and the same injected key is accepted: the refusal is the revocation.
+    const ok = loadRuleset(envelope(sk, "test-key"), { minSequence: 0, now: NOW, trustedKeys: [{ keyId: "test-key", publicKey: ed25519.getPublicKey(sk) }] });
+    expect(ok.status).toBe("ok");
+  });
+
+  it("RT-KEY-7: with two signatures, the revoked one never counts: accepted only if the other one is valid", () => {
+    const skA = ed25519.utils.randomSecretKey();
+    const skT = ed25519.utils.randomSecretKey();
+    const trustedKeys = [{ keyId: "gbx-2026-a", publicKey: ed25519.getPublicKey(skA) }, { keyId: "test-key", publicKey: ed25519.getPublicKey(skT) }];
+    const a = JSON.parse(envelope(skA, "gbx-2026-a")) as { signatures: { keyId: string; alg: string; sig: string }[] };
+    const t = JSON.parse(envelope(skT, "test-key")) as { signatures: { keyId: string; alg: string; sig: string }[] };
+    const both = { ...a, signatures: [...a.signatures, ...t.signatures] };
+    expect(loadRuleset(JSON.stringify(both), { minSequence: 0, now: NOW, trustedKeys }).status).toBe("ok");
+    const brokenT = { ...t.signatures[0]!, sig: Buffer.alloc(64).toString("base64") };
+    const onlyRevokedValid = { ...a, signatures: [...a.signatures, brokenT] };
+    expect(loadRuleset(JSON.stringify(onlyRevokedValid), { minSequence: 0, now: NOW, trustedKeys }).degradedCause).toBe("tampered");
   });
 
   it("RT-KEY-5: the private key is not in the repository", () => {
