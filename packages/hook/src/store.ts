@@ -193,6 +193,34 @@ export class Store {
     fs.appendFileSync(path.join(dir, "signals.jsonl"), lines.join("\n") + "\n", { mode: 0o600 });
   }
 
+  /**
+   * Calls this session checked (PreToolUse saw them), kept apart from the open decisions (which
+   * close at the end of a turn), so "unchecked" means never checked. Bounded: the newest 5000.
+   */
+  markChecked(sessionId: string, callId: string): void {
+    const dir = this.sessionDir(sessionId);
+    this.ensureDir(dir);
+    const file = path.join(dir, "checked");
+    fs.appendFileSync(file, `${safeId(callId)}\n`, { mode: 0o600 });
+    try {
+      if (fs.statSync(file).size > 400_000) {
+        const keep = (this.readSmall(file) ?? "").split("\n").filter(Boolean).slice(-5000);
+        fs.writeFileSync(file, keep.join("\n") + "\n", { mode: 0o600 });
+      }
+    } catch {
+      // trimming is best effort
+    }
+  }
+
+  checkedCalls(sessionId: string): Set<string> {
+    const text = this.readSmall(path.join(this.sessionDir(sessionId), "checked"));
+    return new Set((text ?? "").split("\n").filter(Boolean));
+  }
+
+  wasChecked(sessionId: string, callId: string): boolean {
+    return this.checkedCalls(sessionId).has(safeId(callId));
+  }
+
   putPending(sessionId: string, p: PendingDecision): void {
     const dir = path.join(this.sessionDir(sessionId), "pending");
     this.ensureDir(dir);

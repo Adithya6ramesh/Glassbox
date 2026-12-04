@@ -162,3 +162,24 @@ describe("outcome, callId and SpoolEvent", () => {
     expect(r.success && "deviceSeq" in r.output).toBe(false);
   });
 });
+
+describe("evidence for 'protection may be off' (prompt events, unchecked calls, turn counts)", () => {
+  const noTool = { tool: undefined, verdict: undefined, appliedAs: undefined, actionRisk: undefined };
+  it("a prompt event: no text, nothing else needed", () => {
+    expect(ok(envelope({ kind: "prompt", ...noTool }))).toBe(true);
+  });
+  it("unchecked: only `true`, and only on tool_post", () => {
+    expect(ok(envelope({ kind: "tool_post", outcome: "ran", unchecked: true }))).toBe(true);
+    expect(ok(envelope({ kind: "tool_post", outcome: "ran", unchecked: false }))).toBe(false);
+    expect(ok(envelope({ kind: "tool_pre", unchecked: true }))).toBe(false);
+  });
+  it("turn counts: only on session_stop; whole numbers; unchecked never above toolUses; read or unreadable", () => {
+    const stop = (turn: unknown) => envelope({ kind: "session_stop", ...noTool, turn });
+    expect(ok(stop({ toolUses: 3, unchecked: 1, transcript: "read" }))).toBe(true);
+    expect(ok(stop({ toolUses: 0, unchecked: 0, transcript: "unreadable" }))).toBe(true);
+    for (const bad of [{ toolUses: 1, unchecked: 2, transcript: "read" }, { toolUses: -1, unchecked: 0, transcript: "read" }, { toolUses: 1.5, unchecked: 0, transcript: "read" }, { toolUses: 1, unchecked: 0, transcript: "maybe" }, { toolUses: 100_001, unchecked: 0, transcript: "read" }]) {
+      expect(ok(stop(bad)), JSON.stringify(bad)).toBe(false);
+    }
+    expect(ok(envelope({ kind: "tool_post", outcome: "ran", turn: { toolUses: 1, unchecked: 0, transcript: "read" } }))).toBe(false);
+  });
+});

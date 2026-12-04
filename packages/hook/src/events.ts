@@ -59,7 +59,7 @@ export interface EventBase {
 }
 
 export interface EventFields {
-  kind: "session_start" | "tool_pre" | "tool_post" | "session_stop" | "session_end" | "degraded" | "self_protection" | "settings_change";
+  kind: "session_start" | "tool_pre" | "tool_post" | "session_stop" | "session_end" | "degraded" | "self_protection" | "settings_change" | "prompt";
   callId?: string | undefined;
   outcome?: Outcome | undefined;
   resultRewriteApplied?: boolean | undefined;
@@ -73,6 +73,10 @@ export interface EventFields {
   /** The engine's own degradation for this check (hard stop, size limits…). */
   engineDegradedReasons?: readonly string[] | undefined;
   rulesetVersion?: string | undefined;
+  /** tool_post: ran or refused without a check. */
+  unchecked?: true | undefined;
+  /** session_stop: the turn's tool calls and how many went unchecked. */
+  turn?: { toolUses: number; unchecked: number; transcript: "read" | "unreadable" } | undefined;
 }
 
 /** A validated spool line, or null if it doesn't fit the schema (it is then not written). */
@@ -97,7 +101,7 @@ export function eventLine(base: EventBase, f: EventFields): string | null {
     ...(degradedReasons.length > 0 ? { degradedReasons } : {}),
     project: base.project,
   };
-  for (const k of ["callId", "outcome", "resultRewriteApplied", "tool", "verdict", "appliedAs", "actionRisk", "findings"] as const) {
+  for (const k of ["callId", "outcome", "resultRewriteApplied", "tool", "verdict", "appliedAs", "actionRisk", "findings", "unchecked", "turn"] as const) {
     if (f[k] !== undefined) raw[k] = f[k];
   }
   const r = v.safeParse(SpoolEvent, raw);
