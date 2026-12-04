@@ -5,7 +5,17 @@
 > PowerShell `Start-Process`), and allow it. 0.1.4 fixes this. Upgrade to 0.1.4 or later;
 > 0.1.0 to 0.1.3 are deprecated on npm.
 
-## 0.1.4 (unreleased)
+## 0.1.5 (unreleased)
+
+**Ruleset signing key rotated** (2026-12-04)
+- `gbx-2026-b` is now the only trusted key (Ed25519; SHA-256 of the raw public key
+  `548bfb34…b97d5811`).
+- `gbx-2026-a` is removed and revoked (listed in `REVOKED_KEY_IDS`): its passphrase was lost. It
+  never signed any ruleset, so nothing signed needs replacing.
+- A revoked key id is refused even when a caller passes it in as trusted (RT-KEY-6); with
+  several signatures, a revoked one never counts (RT-KEY-7).
+
+## 0.1.4 (2026-12-03)
 
 **Security fix: wrappers no longer hide the command they run** (engines 0.1.0–0.1.3 affected)
 - Some wrapper programs were analyzed as the wrapper only, so the command they ran was never

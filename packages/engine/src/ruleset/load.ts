@@ -18,13 +18,16 @@ import { runRuleSelfTests } from "./selftest.js";
  * this repository. Rotation: a release adds the new key, rulesets are re-signed, and a later
  * release lists the old keyId in REVOKED_KEY_IDS.
  *
- * gbx-2026-a: created 2026-11-25. SHA-256 of the raw key:
- * 67872a7dd309ddc3c7eb69e20a67125c77767673976bae97149ec782799f62a0
+ * gbx-2026-b: created 2026-12-04, replacing gbx-2026-a. SHA-256 of the raw key:
+ * 548bfb342794814b719c5e52a28985b2440a444b86ed077ba867d2a4b97d5811
+ *
+ * gbx-2026-a (created 2026-11-25) was removed and revoked in 0.1.5: its passphrase was lost.
+ * It never signed anything.
  */
 const TRUSTED: readonly TrustedKey[] = Object.freeze([
   Object.freeze({
-    keyId: "gbx-2026-a",
-    publicKey: new Uint8Array([190, 180, 255, 177, 167, 215, 118, 25, 172, 139, 36, 151, 55, 199, 138, 140, 220, 236, 181, 189, 112, 11, 85, 89, 56, 26, 137, 165, 154, 237, 99, 79]),
+    keyId: "gbx-2026-b",
+    publicKey: new Uint8Array([86, 15, 79, 83, 189, 167, 4, 160, 83, 48, 35, 250, 147, 255, 132, 199, 189, 112, 169, 117, 44, 91, 196, 47, 236, 208, 64, 72, 21, 79, 124, 228]),
   }),
 ]);
 
@@ -33,7 +36,8 @@ const TRUSTED: readonly TrustedKey[] = Object.freeze([
  * private list above: changing these bytes doesn't change which keys the engine trusts.
  */
 export const EMBEDDED_TRUSTED_KEYS: readonly TrustedKey[] = Object.freeze(TRUSTED.map((k) => Object.freeze({ keyId: k.keyId, publicKey: k.publicKey.slice() })));
-export const REVOKED_KEY_IDS: readonly string[] = Object.freeze([]);
+/** Refused even when a caller passes them in as trusted. */
+export const REVOKED_KEY_IDS: readonly string[] = Object.freeze(["gbx-2026-a"]);
 
 const DOMAIN = utf8("glassbox-ruleset-v1\u0000");
 const MAX_RULESET_BYTES = 4 * 1024 * 1024;
