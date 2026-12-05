@@ -346,6 +346,12 @@ export interface LoadedRuleset {
    * Never accepted, never protection-degraded; callers record "rules need a newer Glassbox".
    */
   newerEngineNeeded?: "unknown-key" | "min-engine-version";
+  /**
+   * Revoked key ids found among the signatures. A security event for callers to record ("ruleset
+   * signed with a revoked key"), whether or not the ruleset was accepted on another, valid
+   * signature. A revoked signature itself never counts. Not protection-degraded.
+   */
+  revokedKeyIds?: readonly string[];
   /** Which channel the rules came from (the embedded baseline is "baseline"). */
   channel?: "baseline" | "private";
   /** Set by combineRulesets when a private ruleset was layered on top. */

@@ -76,10 +76,13 @@ describe("embedded trusted key", () => {
     const sk = ed25519.utils.randomSecretKey();
     const injected = [{ keyId: "gbx-2026-a", publicKey: ed25519.getPublicKey(sk) }];
     const r = loadRuleset(envelope(sk, "gbx-2026-a"), { minSequence: 0, now: NOW, trustedKeys: injected });
-    // Changed in 0.1.6 (owner, 2026-12-04): refused quietly, like an unknown key, not as tampering.
+    // Changed in 0.1.6 (owner, 2026-12-04/05): refused with the baseline kept, not as tampering,
+    // and reported as a revoked key (a security event for the caller), not as an unknown one.
     expect(r.status).toBe("fallback");
     expect(r.rules).toBe(EMBEDDED_BASELINE.rules);
-    expect(r.newerEngineNeeded).toBe("unknown-key");
+    expect(r.protectionDegraded).toBe(false);
+    expect(r.revokedKeyIds).toEqual(["gbx-2026-a"]);
+    expect(r.newerEngineNeeded).toBeUndefined();
     // The same signature under another, non-revoked name and the same injected key is accepted: the refusal is the revocation.
     const ok = loadRuleset(envelope(sk, "test-key"), { minSequence: 0, now: NOW, trustedKeys: [{ keyId: "test-key", publicKey: ed25519.getPublicKey(sk) }] });
     expect(ok.status).toBe("ok");
