@@ -8,9 +8,13 @@
 ## 0.1.6 (unreleased)
 
 **Fetched rulesets: who signed it decides how a rejection is treated** (2026-12-05)
-- Signed only by a key id this engine doesn't know, or by a revoked one (`gbx-2026-a`): still
-  never accepted, but now a quiet fallback instead of "tampered". The result has
-  `newerEngineNeeded: "unknown-key"` and no protection-degraded alarm.
+- Signed only by a key id this engine doesn't know: still never accepted, but now a quiet
+  fallback instead of "tampered". The result has `newerEngineNeeded: "unknown-key"` and no
+  protection-degraded alarm.
+- A revoked key id (`gbx-2026-a`) is not "unknown": its signature never counts, and the result
+  lists it in `revokedKeyIds` so callers record a security event ("ruleset signed with a revoked
+  key"). Signed only by revoked keys: refused, baseline kept, not protection-degraded. With a
+  valid trusted signature as well: accepted on that one, and the revoked key is still listed.
 - A trusted key id whose signature or payload doesn't verify is still "tampered" (alarm). An
   unknown or revoked signature next to it doesn't change that.
 - A validly signed ruleset for a newer engine: `newerEngineNeeded: "min-engine-version"`.
@@ -24,6 +28,11 @@
 - `LoadedRuleset` gains `channel`, `newerEngineNeeded` and `privateLayer`.
 - The caller's high-water mark now applies to the private channel too: replaying an older
   private ruleset is a downgrade.
+- Private rules can only make verdicts stricter. A rule has no verdict of its own; it adds a
+  finding, and the verdict is the strictest of everything that applies (deny > ask > warn >
+  allow). A validly signed private rule matching `rm -rf ~` or a force push changes no verdict
+  (RT-FETCH-10). `scripts/engine-mutations.mjs` (CI) breaks these rules one by one and checks
+  that the tests notice.
 
 ## 0.1.5 (2026-12-04)
 

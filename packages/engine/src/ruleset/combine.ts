@@ -15,6 +15,8 @@ export function combineRulesets(baseline: LoadedRuleset, priv: LoadedRuleset): L
       ...(baseline.protectionDegraded || priv.protectionDegraded ? { protectionDegraded: true } : {}),
       ...(!baseline.degradedCause && priv.degradedCause ? { degradedCause: priv.degradedCause } : {}),
       ...(!baseline.newerEngineNeeded && priv.newerEngineNeeded ? { newerEngineNeeded: priv.newerEngineNeeded } : {}),
+      ...(Array.isArray(priv.revokedKeyIds) && priv.revokedKeyIds.length > 0
+        ? { revokedKeyIds: [...new Set([...(baseline.revokedKeyIds ?? []), ...priv.revokedKeyIds])] } : {}),
     };
     // A rejected layer (the loader's fallback looks like the baseline) adds no rules, only its notes.
     if (!usable(priv) || !Array.isArray(priv.rules)) {

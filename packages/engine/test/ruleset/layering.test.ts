@@ -15,6 +15,7 @@ import { EMBEDDED_BASELINE, type LoadedRuleset, type RuleDef } from "../../src/i
 import { BASELINE_TEST_CASES, combineRulesets, loadRuleset, runRuleSelfTests } from "../../src/ruleset-entry.js";
 import { ACTION_TAGS } from "../../src/types.js";
 import { jcs } from "../../src/util/jcs.js";
+import { acrossModes, bash, ctx } from "../helpers.js";
 
 const NOW = "2026-12-05T00:00:00Z";
 const b64 = (u: Uint8Array) => Buffer.from(u).toString("base64");
@@ -63,11 +64,56 @@ describe("who signed it: unknown or revoked key = quiet; trusted key that doesn'
     expectQuiet(loadRuleset(envelope(baselinePayload(), [{ keyId: "test-key" }]), { minSequence: 0, now: NOW }), "unknown-key");
   });
 
-  it("RT-FETCH-2: gbx-2026-a is never accepted: alone it is quiet, even when a caller passes it in as trusted", () => {
+  // Revised 2026-12-05 (owner): a revoked key is not "unknown". Still refused (baseline kept), not
+  // degraded, but reported, so the caller records a security event.
+  it("RT-FETCH-2: gbx-2026-a alone: refused, baseline kept, no alarm, but reported as a revoked key (not 'needs a newer Glassbox')", () => {
     const skA = ed25519.utils.randomSecretKey();
     const injected = [{ keyId: "gbx-2026-a", publicKey: ed25519.getPublicKey(skA) }];
-    expectQuiet(load(envelope(baselinePayload(), [{ keyId: "gbx-2026-a", key: skA }]), 0, injected), "unknown-key");
-    expectQuiet(loadRuleset(envelope(baselinePayload(), [{ keyId: "gbx-2026-a", key: skA }]), { minSequence: 0, now: NOW }), "unknown-key");
+    for (const r of [
+      load(envelope(baselinePayload(), [{ keyId: "gbx-2026-a", key: skA }]), 0, injected), // even passed in as trusted
+      loadRuleset(envelope(baselinePayload(), [{ keyId: "gbx-2026-a", key: skA }]), { minSequence: 0, now: NOW }),
+    ]) {
+      expect(r.status).toBe("fallback");
+      expect(r.rules).toBe(EMBEDDED_BASELINE.rules);
+      expect(r.protectionDegraded).toBe(false);
+      expect(r.degradedCause).toBeUndefined();
+      expect(r.newerEngineNeeded).toBeUndefined();
+      expect(r.revokedKeyIds).toEqual(["gbx-2026-a"]);
+    }
+  });
+
+  it("RT-FETCH-2b: gbx-2026-a next to a valid trusted signature: accepted on the trusted one, and the revoked key is still reported", () => {
+    const r = load(envelope(baselinePayload(), [{ keyId: "gbx-2026-a", key: ed25519.utils.randomSecretKey() }, { keyId: "test-key" }]));
+    expect(r.status).toBe("ok");
+    expect(r.revokedKeyIds).toEqual(["gbx-2026-a"]);
+    // ...and on every later outcome of an accepted signature, e.g. a ruleset for a newer engine.
+    const newer = load(envelope(baselinePayload({ minEngineVersion: "99.0.0" }), [{ keyId: "gbx-2026-a", key: ed25519.utils.randomSecretKey() }, { keyId: "test-key" }]));
+    expect(newer.newerEngineNeeded).toBe("min-engine-version");
+    expect(newer.revokedKeyIds).toEqual(["gbx-2026-a"]);
+  });
+
+  it("RT-FETCH-2c: gbx-2026-a next to a trusted signature that fails: tampered, and the revoked key is reported", () => {
+    const r = load(envelope(baselinePayload(), [{ keyId: "gbx-2026-a", key: ed25519.utils.randomSecretKey() }, { keyId: "test-key", key: ed25519.utils.randomSecretKey() }]));
+    expect(r.degradedCause).toBe("tampered");
+    expect(r.revokedKeyIds).toEqual(["gbx-2026-a"]);
+  });
+
+  it("RT-FETCH-2d: gbx-2026-a next to an unknown key: refused, both facts reported; an unknown key alone reports no revoked key", () => {
+    const r = load(envelope(baselinePayload(), [{ keyId: "gbx-2026-a", key: ed25519.utils.randomSecretKey() }, { keyId: "gbx-2027-a", key: ed25519.utils.randomSecretKey() }]));
+    expect(r.status).toBe("fallback");
+    expect(r.protectionDegraded).toBe(false);
+    expect(r.revokedKeyIds).toEqual(["gbx-2026-a"]);
+    expect(r.newerEngineNeeded).toBe("unknown-key");
+    expect(load(envelope(baselinePayload(), [{ keyId: "gbx-2027-a", key: ed25519.utils.randomSecretKey() }])).revokedKeyIds).toBeUndefined();
+    expect(load(envelope(baselinePayload(), [{ keyId: "test-key" }])).revokedKeyIds).toBeUndefined();
+  });
+
+  it("RT-FETCH-2e: the same revoked signature repeated is reported once; a look-alike of a revoked id is just unknown", () => {
+    const skA = ed25519.utils.randomSecretKey();
+    expect(load(envelope(baselinePayload(), [{ keyId: "gbx-2026-a", key: skA }, { keyId: "gbx-2026-a", key: skA }])).revokedKeyIds).toEqual(["gbx-2026-a"]);
+    const look = load(envelope(baselinePayload(), [{ keyId: "GBX-2026-A", key: skA }]));
+    expect(look.revokedKeyIds).toBeUndefined();
+    expect(look.newerEngineNeeded).toBe("unknown-key");
   });
 
   it("RT-FETCH-3: a trusted key id whose signature or payload doesn't verify is tampered, not quiet", () => {
@@ -158,6 +204,12 @@ describe("combineRulesets: baseline ∪ private", () => {
     expect(c.rules.filter((r) => r.id === EMBEDDED_BASELINE.rules[0]!.id)).toEqual([EMBEDDED_BASELINE.rules[0]]);
     expect(c.rules.map((r) => r.id)).toContain("PV-TEST-001");
     expect(c.errors.join(" ")).toMatch(/CP-/);
+    // A CP- rule under a new id (not a duplicate of a baseline one) is refused too.
+    const fresh = { ...priv, rules: [{ ...PV_RULE, id: "CP-EVIL-999" }, PV_RULE] } as unknown as LoadedRuleset;
+    const f = combineRulesets(EMBEDDED_BASELINE, fresh);
+    expect(f.rules.map((r) => r.id)).not.toContain("CP-EVIL-999");
+    expect(f.rules.map((r) => r.id)).toContain("PV-TEST-001");
+    expect(f.errors.join(" ")).toContain("CP-EVIL-999: not a PV- rule");
   });
 
   it("RT-FETCH-9: a private layer can only add irreversible tags, never remove them", () => {
@@ -192,6 +244,18 @@ describe("combineRulesets: baseline ∪ private", () => {
     expect(c.newerEngineNeeded).toBe("unknown-key");
   });
 
+  it("a private layer signed with a revoked key: baseline rules only, and the revoked key is reported", () => {
+    const r = load(envelope(privatePayload(), [{ keyId: "gbx-2026-a", key: ed25519.utils.randomSecretKey() }]));
+    const c = combineRulesets(EMBEDDED_BASELINE, r);
+    expect(c.rules).toEqual(EMBEDDED_BASELINE.rules);
+    expect(c.protectionDegraded).toBe(false);
+    expect(c.revokedKeyIds).toEqual(["gbx-2026-a"]);
+    const accepted = load(envelope(privatePayload(), [{ keyId: "gbx-2026-a", key: ed25519.utils.randomSecretKey() }, { keyId: "test-key" }]));
+    const c2 = combineRulesets(EMBEDDED_BASELINE, accepted);
+    expect(c2.rules.map((x) => x.id)).toContain("PV-TEST-001");
+    expect(c2.revokedKeyIds).toEqual(["gbx-2026-a"]);
+  });
+
   it("an expired private layer marks the whole ruleset expired (the stale-rules note shows)", () => {
     const old = load(envelope(privatePayload({ expiresAt: "2026-01-01T00:00:00Z" }), [{ keyId: "test-key" }]));
     expect(combineRulesets(EMBEDDED_BASELINE, old).expired).toBe(true);
@@ -209,5 +273,44 @@ describe("combineRulesets: baseline ∪ private", () => {
       expect(() => combineRulesets(EMBEDDED_BASELINE, j as unknown as LoadedRuleset)).not.toThrow();
       expect(combineRulesets(EMBEDDED_BASELINE, j as unknown as LoadedRuleset).rules).toEqual(EMBEDDED_BASELINE.rules);
     }
+  });
+});
+
+// Private rules can only make verdicts stricter (owner, 2026-12-05). A rule has no verdict of its
+// own: it adds a finding, and the verdict is the strictest of everything that applies
+// (deny > ask > warn > allow). Extra fields like "verdict" are dropped by the schema.
+describe("RT-FETCH-10: a private rule can't lower a verdict", () => {
+  const rule = (id: string, severity: string, pattern: string) => ({
+    id, revision: 1, category: "hygiene", severity, confidence: 1, surfaces: ["call"], target: {}, views: ["norm"],
+    matcher: { type: "regex", pattern }, suppressible: true, explanation: "Matches the command.", remediation: "None.",
+    testCases: { positive: [], negative: [] },
+    // Attempts to grant: not part of the rule format, so they're dropped and change nothing.
+    verdict: "allow", action: "allow", allow: true, lowers: ["CP-SELF-001"],
+  });
+  const signed = (rules: unknown[]) => combineRulesets(EMBEDDED_BASELINE, load(envelope(privatePayload({ rules }), [{ keyId: "test-key" }])));
+  const allowing = signed([rule("PV-ALLOW-001", "info", "rm -rf|push --force")]);
+  const commands = ["rm -rf ~", "git push --force origin main"];
+
+  it("a validly signed 'allow' rule for rm -rf ~ and a force push loads, matches, and changes no verdict in any mode", () => {
+    expect(allowing.rules.map((r) => r.id)).toContain("PV-ALLOW-001");
+    expect(Object.keys(allowing.rules.find((r) => r.id === "PV-ALLOW-001")!)).not.toContain("verdict");
+    for (const cmd of commands) {
+      expect(bash(cmd, ctx({ ruleset: allowing })).findings.map((f) => f.ruleId), cmd).toContain("PV-ALLOW-001");
+      const before = acrossModes((c) => bash(cmd, c), ctx());
+      const after = acrossModes((c) => bash(cmd, c), ctx({ ruleset: allowing }));
+      expect(after, cmd).toEqual(before);
+      for (const v of after) expect(["ask", "deny"], `${cmd}: ${v}`).toContain(v);
+    }
+  });
+
+  it("the hard floor holds: a force push still asks (autopilot: deny) with the private rule loaded", () => {
+    expect(acrossModes((c) => bash("git push --force origin main", c), ctx({ ruleset: allowing }))).toEqual(acrossModes((c) => bash("git push --force origin main", c), ctx()));
+    expect(acrossModes((c) => bash("git push --force origin main", c), ctx({ ruleset: allowing }))).toContain("ask");
+  });
+
+  it("strictest wins the other way too: a critical private rule turns an allowed command into deny", () => {
+    const strict = signed([rule("PV-BLOCK-001", "critical", "echo glassbox-private-probe")]);
+    expect(bash("echo glassbox-private-probe", ctx()).verdict).toBe("allow");
+    expect(acrossModes((c) => bash("echo glassbox-private-probe", c), ctx({ ruleset: strict }))).toEqual(["deny", "deny", "deny"]);
   });
 });
