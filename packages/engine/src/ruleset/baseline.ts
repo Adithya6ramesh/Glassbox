@@ -23,6 +23,7 @@ function build(): LoadedRuleset {
     if (!Array.isArray(p.rules) || typeof p.sequence !== "number") throw new Error("shape");
     return deepFreeze({
       status: "ok",
+      channel: "baseline",
       rulesetId: p.rulesetId,
       version: p.version,
       sequence: p.sequence,
@@ -36,6 +37,7 @@ function build(): LoadedRuleset {
   } catch {
     return deepFreeze({
       status: "unavailable",
+      channel: "baseline",
       rulesetId: "glassbox-baseline",
       version: "unavailable",
       sequence: 0,

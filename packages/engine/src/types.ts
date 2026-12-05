@@ -340,6 +340,16 @@ export interface LoadedRuleset {
   expired: boolean;
   protectionDegraded: boolean;
   degradedCause?: "tampered" | "downgrade";
+  /**
+   * Set on a quiet fallback when this engine is too old for the ruleset it was given: signed
+   * only by a key id it doesn't know (or a revoked one), or needing a newer engine version.
+   * Never accepted, never protection-degraded; callers record "rules need a newer Glassbox".
+   */
+  newerEngineNeeded?: "unknown-key" | "min-engine-version";
+  /** Which channel the rules came from (the embedded baseline is "baseline"). */
+  channel?: "baseline" | "private";
+  /** Set by combineRulesets when a private ruleset was layered on top. */
+  privateLayer?: { rulesetId: string; version: string; sequence: number };
   rules: readonly RuleDef[];
   irreversibleTags: readonly ActionTag[];
   errors: readonly string[];

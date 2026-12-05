@@ -64,16 +64,22 @@ describe("embedded trusted key", () => {
     expect(() => (EMBEDDED_TRUSTED_KEYS as unknown as unknown[]).push({ keyId: "x", publicKey: new Uint8Array(32) })).toThrow();
   });
 
+  // Changed in 0.1.6 (owner, 2026-12-04): still rejected, but quietly ("needs a newer Glassbox"), not as tampering.
   it("RT-KEY-4: an unknown keyId is rejected even if its signature is valid", () => {
-    expect(loadRuleset(envelope(ed25519.utils.randomSecretKey(), "gbx-2026-c"), { minSequence: 0, now: NOW }).degradedCause).toBe("tampered");
+    const r = loadRuleset(envelope(ed25519.utils.randomSecretKey(), "gbx-2026-c"), { minSequence: 0, now: NOW });
+    expect(r.status).toBe("fallback");
+    expect(r.rules).toBe(EMBEDDED_BASELINE.rules);
+    expect(r.newerEngineNeeded).toBe("unknown-key");
   });
 
   it("RT-KEY-6: anything signed as gbx-2026-a is refused, even by a caller that passes gbx-2026-a back in as trusted", () => {
     const sk = ed25519.utils.randomSecretKey();
     const injected = [{ keyId: "gbx-2026-a", publicKey: ed25519.getPublicKey(sk) }];
     const r = loadRuleset(envelope(sk, "gbx-2026-a"), { minSequence: 0, now: NOW, trustedKeys: injected });
+    // Changed in 0.1.6 (owner, 2026-12-04): refused quietly, like an unknown key, not as tampering.
     expect(r.status).toBe("fallback");
-    expect(r.degradedCause).toBe("tampered");
+    expect(r.rules).toBe(EMBEDDED_BASELINE.rules);
+    expect(r.newerEngineNeeded).toBe("unknown-key");
     // The same signature under another, non-revoked name and the same injected key is accepted: the refusal is the revocation.
     const ok = loadRuleset(envelope(sk, "test-key"), { minSequence: 0, now: NOW, trustedKeys: [{ keyId: "test-key", publicKey: ed25519.getPublicKey(sk) }] });
     expect(ok.status).toBe("ok");

@@ -52,12 +52,13 @@ function semverLE(a: string, b: string): boolean {
   return true;
 }
 
-function fallback(cause: "tampered" | "downgrade" | null, errors: string[]): LoadedRuleset {
+function fallback(cause: "tampered" | "downgrade" | null, errors: string[], newerEngineNeeded?: LoadedRuleset["newerEngineNeeded"]): LoadedRuleset {
   return deepFreeze({
     ...EMBEDDED_BASELINE,
     status: "fallback" as const,
     protectionDegraded: cause !== null,
     ...(cause !== null ? { degradedCause: cause } : {}),
+    ...(newerEngineNeeded !== undefined ? { newerEngineNeeded } : {}),
     errors,
   });
 }
@@ -98,6 +99,7 @@ export function buildLoaded(payload: RulesetPayload, now: string, extra: Partial
   const expMs = Date.parse(payload.expiresAt);
   return deepFreeze({
     status: "ok",
+    channel: payload.channel,
     rulesetId: payload.rulesetId,
     version: payload.version,
     sequence: payload.sequence,
@@ -130,18 +132,26 @@ export function loadRuleset(envelope: Uint8Array | string, opts: LoadRulesetOpti
     const message = new Uint8Array(DOMAIN.length + payloadBytes.length);
     message.set(DOMAIN);
     message.set(payloadBytes, DOMAIN.length);
+    // A signature counts only under a trusted, non-revoked key id (exact match). If none
+    // verifies: tampered when any signature claimed a trusted key id (someone used our name);
+    // otherwise quiet, because this engine just doesn't know the signer (a newer key, or a
+    // revoked one, is never accepted, but isn't an attack on this device either).
+    let claimedTrusted = false;
     const signed = envOk.output.signatures.some((s) => {
       if (REVOKED_KEY_IDS.includes(s.keyId)) return false;
       const key = keys.find((k) => k.keyId === s.keyId);
+      if (!key) return false;
+      claimedTrusted = true;
       const sig = decodeBase64(s.sig);
-      if (!key || !sig || sig.length !== 64) return false;
+      if (!sig || sig.length !== 64) return false;
       try {
         return ed25519.verify(sig, message, key.publicKey);
       } catch {
         return false;
       }
     });
-    if (!signed) return fallback("tampered", ["signature check failed"]);
+    if (!signed && claimedTrusted) return fallback("tampered", ["signature check failed"]);
+    if (!signed) return fallback(null, ["signed only by a key this engine doesn't trust"], "unknown-key");
 
     // 4–5: payload parse and validation. A validly signed but invalid payload is our own
     // mistake, not tampering: fall back without protection-degraded.
@@ -154,10 +164,10 @@ export function loadRuleset(envelope: Uint8Array | string, opts: LoadRulesetOpti
     if (errors.length > 0) return fallback(null, errors);
 
     // 6: downgrade. 7: engine version.
-    if (payload.channel === "baseline" && payload.sequence < Math.max(minSequence, EMBEDDED_BASELINE.sequence)) {
-      return fallback("downgrade", [`sequence ${payload.sequence} is below the high-water mark`]);
-    }
-    if (!semverLE(payload.minEngineVersion, ENGINE_VERSION)) return fallback(null, ["ruleset needs a newer engine"]);
+    // Each channel has its own high-water mark (the caller passes the one for this channel).
+    const floor = payload.channel === "baseline" ? Math.max(minSequence, EMBEDDED_BASELINE.sequence) : minSequence;
+    if (payload.sequence < floor) return fallback("downgrade", [`sequence ${payload.sequence} is below the high-water mark`]);
+    if (!semverLE(payload.minEngineVersion, ENGINE_VERSION)) return fallback(null, ["ruleset needs a newer engine"], "min-engine-version");
 
     // 8: self-test. Rules that fail their own cases are dropped.
     const candidate = buildLoaded(payload, now);
