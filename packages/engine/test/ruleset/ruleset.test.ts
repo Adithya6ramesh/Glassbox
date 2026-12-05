@@ -55,8 +55,12 @@ describe("signature and loading", () => {
     expect(load(envelope(payload(), { key: other })).degradedCause).toBe("tampered");
   });
 
+  // Changed in 0.1.6 (owner, 2026-12-04): a key id the engine doesn't know is refused quietly, not as tampering.
   it("the embedded keys are used when trustedKeys is not passed (test key is not trusted)", () => {
-    expect(loadRuleset(envelope(payload()), { minSequence: 0, now: NOW }).protectionDegraded).toBe(true);
+    const r = loadRuleset(envelope(payload()), { minSequence: 0, now: NOW });
+    expect(r.status).toBe("fallback");
+    expect(r.rules).toBe(EMBEDDED_BASELINE.rules);
+    expect(r.newerEngineNeeded).toBe("unknown-key");
   });
 
   it("a downgrade (sequence below the high-water mark) is rejected", () => {

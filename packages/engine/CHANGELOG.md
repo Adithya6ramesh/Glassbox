@@ -5,7 +5,27 @@
 > PowerShell `Start-Process`), and allow it. 0.1.4 fixes this. Upgrade to 0.1.4 or later;
 > 0.1.0 to 0.1.3 are deprecated on npm.
 
-## 0.1.5 (unreleased)
+## 0.1.6 (unreleased)
+
+**Fetched rulesets: who signed it decides how a rejection is treated** (2026-12-05)
+- Signed only by a key id this engine doesn't know, or by a revoked one (`gbx-2026-a`): still
+  never accepted, but now a quiet fallback instead of "tampered". The result has
+  `newerEngineNeeded: "unknown-key"` and no protection-degraded alarm.
+- A trusted key id whose signature or payload doesn't verify is still "tampered" (alarm). An
+  unknown or revoked signature next to it doesn't change that.
+- A validly signed ruleset for a newer engine: `newerEngineNeeded: "min-engine-version"`.
+- Key ids match exactly; look-alikes are just unknown.
+
+**Private rulesets on top of the baseline**
+- New `combineRulesets(baseline, private)` in `@glassbox-ai/engine/ruleset`: the effective rules
+  are the baseline plus the private layer's PV- rules. A private layer can only add rules and
+  irreversible tags; it can't remove or replace anything in the baseline. A rejected private
+  layer adds no rules but carries its alarm (or its "needs a newer Glassbox" note) through.
+- `LoadedRuleset` gains `channel`, `newerEngineNeeded` and `privateLayer`.
+- The caller's high-water mark now applies to the private channel too: replaying an older
+  private ruleset is a downgrade.
+
+## 0.1.5 (2026-12-04)
 
 **Ruleset signing key rotated** (2026-12-04)
 - `gbx-2026-b` is now the only trusted key (Ed25519; SHA-256 of the raw public key
