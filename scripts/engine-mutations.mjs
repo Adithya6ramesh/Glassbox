@@ -43,7 +43,12 @@ export const BREAKS = [
     "    if (errors.length > 0) return fallback(null, errors, c.seen);\n", ""],
   ["EM12", "The light check skips the high-water mark and engine version", "packages/engine/src/ruleset/verify.ts",
     "return sequenceAndVersion(c.payload, c.minSequence, c.seen) ?? buildLoaded(", "return buildLoaded("],
-  ["EM13", "The light entry loads the self-tests (slow hook start-up)", "packages/engine/src/ruleset-verify.ts",
+  ["EM14", "Expired rulesets aren't marked expired (no stale-rules note, no 'rules expired' event)", "packages/engine/src/ruleset/verify.ts",
+    "expired: Number.isFinite(nowMs) && Number.isFinite(expMs) && nowMs > expMs,", "expired: false,"],
+  ["EM15", "Expired rulesets are refused (offline devices would lose their rules)", "packages/engine/src/ruleset/verify.ts",
+    "    return sequenceAndVersion(c.payload, c.minSequence, c.seen) ?? buildLoaded(c.payload, c.now, c.seen);",
+    '    if (Date.parse(c.payload.expiresAt) < Date.parse(c.now)) return fallback(null, ["expired"], c.seen);\n    return sequenceAndVersion(c.payload, c.minSequence, c.seen) ?? buildLoaded(c.payload, c.now, c.seen);'],
+  ["EM13","The light entry loads the self-tests (slow hook start-up)", "packages/engine/src/ruleset-verify.ts",
     'export { combineRulesets } from "./ruleset/combine.js";', 'export { combineRulesets } from "./ruleset/combine.js";\nexport { runRuleSelfTests } from "./ruleset/selftest.js";'],
 ];
 

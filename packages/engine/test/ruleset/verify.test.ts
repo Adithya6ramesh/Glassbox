@@ -36,7 +36,7 @@ const other = () => ed25519.utils.randomSecretKey();
 
 /** The facts a caller acts on. */
 const facts = (r: LoadedRuleset) => ({
-  status: r.status, protectionDegraded: r.protectionDegraded, degradedCause: r.degradedCause, newerEngineNeeded: r.newerEngineNeeded,
+  status: r.status, expired: r.expired, protectionDegraded: r.protectionDegraded, degradedCause: r.degradedCause, newerEngineNeeded: r.newerEngineNeeded,
   revokedKeyIds: r.revokedKeyIds, channel: r.channel, sequence: r.sequence, version: r.version, ruleIds: r.rules.map((x) => x.id),
 });
 
@@ -52,6 +52,11 @@ const CASES: [string, string, number][] = [
   ["baseline downgrade", envelope(base({ sequence: 2 })), 3],
   ["private downgrade", envelope(priv({ sequence: 2 })), 3],
   ["needs a newer engine", envelope(base({ minEngineVersion: "99.0.0" })), 0],
+  // Expired: kept in force and marked (owner, 2026-12-06: offline use; the hook records a
+  // "rules expired" event). Not refused, not protection-degraded, by either check.
+  ["expired baseline", envelope(base({ expiresAt: "2026-01-01T00:00:00Z" })), 0],
+  ["expired private", envelope(priv({ expiresAt: "2026-12-05T23:59:59Z" })), 0],
+  ["expires exactly now (not yet expired)", envelope(priv({ expiresAt: NOW })), 0],
   ["CP- rule in a private ruleset", envelope(priv({ rules: [EMBEDDED_BASELINE.rules[0]] })), 0],
   ["PV- rule in a baseline ruleset", envelope(base({ rules: [pvRule] })), 0],
   ["duplicate rule ids", envelope(priv({ rules: [pvRule, pvRule] })), 0],
@@ -84,9 +89,15 @@ describe("verifyRuleset: the same outcome as loadRuleset on everything it checks
     }
   });
 
-  it("an expired ruleset is still used and marked expired, like loadRuleset", () => {
-    const env = envelope(base({ expiresAt: "2026-01-01T00:00:00Z" }));
-    expect(verifyRuleset(env, { minSequence: 0, now: NOW, trustedKeys: TRUSTED }).expired).toBe(true);
+  it("an expired ruleset stays in force, marked expired, with no alarm (the decision carries CP-INTEGRITY-004)", () => {
+    const opts = { minSequence: 0, now: NOW, trustedKeys: TRUSTED };
+    const old = verifyRuleset(envelope(priv({ expiresAt: "2026-01-01T00:00:00Z" })), opts);
+    expect(old.status).toBe("ok");
+    expect(old.expired).toBe(true);
+    expect(old.protectionDegraded).toBe(false);
+    expect(old.rules.map((r) => r.id)).toEqual(["PV-TEST-001"]);
+    expect(combineRulesets(EMBEDDED_BASELINE, old).expired).toBe(true);
+    expect(verifyRuleset(envelope(priv()), opts).expired).toBe(false);
   });
 
   it("the result is frozen and combines with the baseline like a loaded one", () => {

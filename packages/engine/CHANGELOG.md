@@ -17,6 +17,10 @@
   `@glassbox-ai/engine/ruleset`) accepted it; the hook re-checks the saved file with
   `verifyRuleset`. On everything it checks, it reaches the same result as `loadRuleset` (tested
   case by case), because both use one shared implementation.
+- Expiry is unchanged and the same in both checks: an expired ruleset stays in force, marked
+  `expired` (each decision carries the CP-INTEGRITY-004 info finding), with no protection-
+  degraded alarm. Refusing it would leave an offline device with fewer rules. Callers record a
+  "rules expired" event.
 
 ## 0.1.6 (2026-12-05)
 
