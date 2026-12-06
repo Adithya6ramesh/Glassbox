@@ -12,7 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const RULESET_TESTS = ["packages/engine/test/ruleset/layering.test.ts", "packages/engine/test/ruleset/trusted-key.test.ts", "packages/engine/test/ruleset/ruleset.test.ts"];
+const RULESET_TESTS = ["packages/engine/test/ruleset/verify.test.ts", "packages/engine/test/ruleset/layering.test.ts", "packages/engine/test/ruleset/trusted-key.test.ts", "packages/engine/test/ruleset/ruleset.test.ts"];
 
 /** id, what it breaks, file, exact text, replacement. */
 export const BREAKS = [
@@ -24,19 +24,27 @@ export const BREAKS = [
     "const tags: ActionTag[] = [...baseline.irreversibleTags];", "const tags: ActionTag[] = [];"],
   ["EM4", "A rejected private layer's alarm is dropped", "packages/engine/src/ruleset/combine.ts",
     "return Object.keys(notes).length === 0 ? baseline : deepFreeze({ ...baseline, ...notes });", "return baseline;"],
-  ["EM5", "A revoked signature counts", "packages/engine/src/ruleset/load.ts",
+  ["EM5", "A revoked signature counts", "packages/engine/src/ruleset/verify.ts",
     "      if (REVOKED_KEY_IDS.includes(s.keyId)) return false;\n      const key", "      const key"],
-  ["EM6", "A revoked key is treated as unknown (no security event)", "packages/engine/src/ruleset/load.ts",
+  ["EM6", "A revoked key is treated as unknown (no security event)", "packages/engine/src/ruleset/verify.ts",
     "if (!signed && revoked.length > 0)", "if (false)"],
   ["EM7", "Revoked keys aren't reported when the ruleset is accepted", "packages/engine/src/ruleset/load.ts",
     "const candidate = buildLoaded(payload, now, seen);", "const candidate = buildLoaded(payload, now);"],
-  ["EM8", "A trusted key id that fails to verify is quiet, not tampered", "packages/engine/src/ruleset/load.ts",
-    'if (!signed && claimedTrusted) return fallback("tampered"', "if (!signed && claimedTrusted) return fallback(null"],
-  ["EM9", "An unknown key id is an alarm, not quiet", "packages/engine/src/ruleset/load.ts",
-    'if (!signed) return fallback(null, ["signed only by a key this engine doesn\'t trust"], { newerEngineNeeded: "unknown-key" });',
-    'if (!signed) return fallback("tampered", ["signature check failed"]);'],
-  ["EM10", "The private channel has no high-water mark", "packages/engine/src/ruleset/load.ts",
+  ["EM7b", "The light check drops the revoked-key report on an accepted ruleset", "packages/engine/src/ruleset/verify.ts",
+    "?? buildLoaded(c.payload, c.now, c.seen);", "?? buildLoaded(c.payload, c.now);"],
+  ["EM8", "A trusted key id that fails to verify is quiet, not tampered", "packages/engine/src/ruleset/verify.ts",
+    'if (!signed && claimedTrusted) return no(fallback("tampered"', "if (!signed && claimedTrusted) return no(fallback(null"],
+  ["EM9", "An unknown key id is an alarm, not quiet", "packages/engine/src/ruleset/verify.ts",
+    'if (!signed) return no(fallback(null, ["signed only by a key this engine doesn\'t trust"], { newerEngineNeeded: "unknown-key" }));',
+    'if (!signed) return no(fallback("tampered", ["signature check failed"]));'],
+  ["EM10", "The private channel has no high-water mark", "packages/engine/src/ruleset/verify.ts",
     ": minSequence;", ": 0;"],
+  ["EM11", "The light check skips the rule id namespace check", "packages/engine/src/ruleset/verify.ts",
+    "    if (errors.length > 0) return fallback(null, errors, c.seen);\n", ""],
+  ["EM12", "The light check skips the high-water mark and engine version", "packages/engine/src/ruleset/verify.ts",
+    "return sequenceAndVersion(c.payload, c.minSequence, c.seen) ?? buildLoaded(", "return buildLoaded("],
+  ["EM13", "The light entry loads the self-tests (slow hook start-up)", "packages/engine/src/ruleset-verify.ts",
+    'export { combineRulesets } from "./ruleset/combine.js";', 'export { combineRulesets } from "./ruleset/combine.js";\nexport { runRuleSelfTests } from "./ruleset/selftest.js";'],
 ];
 
 function vitest(files) {

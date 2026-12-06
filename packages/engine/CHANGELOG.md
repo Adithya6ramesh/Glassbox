@@ -5,7 +5,20 @@
 > PowerShell `Start-Process`), and allow it. 0.1.4 fixes this. Upgrade to 0.1.4 or later;
 > 0.1.0 to 0.1.3 are deprecated on npm.
 
-## 0.1.6 (unreleased)
+## 0.1.7 (unreleased)
+
+**A light ruleset check for every hook call** (2026-12-06)
+- New entry `@glassbox-ai/engine/ruleset-verify`: `verifyRuleset` (with `combineRulesets` and
+  the key lists). It checks the envelope, who signed it (trusted, unknown or revoked key ids,
+  exactly as `loadRuleset`), the strict parse, the schema, rule id namespaces, duplicates,
+  the high-water mark and the engine version. It doesn't run the per-rule self-tests or the
+  regex and wording checks, and it doesn't load the grading code, so the hook stays fast.
+- Callers save a ruleset only after the full check (`loadRuleset` from
+  `@glassbox-ai/engine/ruleset`) accepted it; the hook re-checks the saved file with
+  `verifyRuleset`. On everything it checks, it reaches the same result as `loadRuleset` (tested
+  case by case), because both use one shared implementation.
+
+## 0.1.6 (2026-12-05)
 
 **Fetched rulesets: who signed it decides how a rejection is treated** (2026-12-05)
 - Signed only by a key id this engine doesn't know: still never accepted, but now a quiet
