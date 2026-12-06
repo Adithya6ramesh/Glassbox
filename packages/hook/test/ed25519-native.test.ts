@@ -30,13 +30,20 @@ function keypair() {
   return { pub: new Uint8Array(Buffer.from((publicKey.export({ format: "jwk" }) as { x: string }).x, "base64url")), priv: privateKey };
 }
 
+/**
+ * Cases where the two checks are meant to differ, by name. Empty: they must agree everywhere.
+ * An entry is allowed only where the native check (the one the hook and uploader use) refuses:
+ * where they differ, the stricter answer wins.
+ */
+const INTENDED_DISAGREEMENTS: ReadonlyMap<string, string> = new Map();
+
 describe("native Ed25519 = the engine's strict check", () => {
   const disagreements: string[] = [];
   const same = (name: string, s: Uint8Array, m: Uint8Array, k: Uint8Array) => {
     const a = nativeEd25519Verify(s, m, k);
     let b: boolean;
     try { b = strictEd25519Verify(s, m, k); } catch { b = false; }
-    if (a !== b) disagreements.push(`${name}: native ${a}, engine ${b}`);
+    if (a !== b && !(INTENDED_DISAGREEMENTS.has(name) && a === false)) disagreements.push(`${name}: native ${a}, engine ${b}`);
     return a;
   };
 
@@ -53,9 +60,58 @@ describe("native Ed25519 = the engine's strict check", () => {
       const s3 = s.slice(); s3.set(toLe(le(s.slice(32)) + L), 32); same("S + L", s3, m, pub);
       same("truncated signature", s.slice(0, 63), m, pub);
       same("key too short", s, m, pub.slice(0, 31));
+      same("signature too long", Uint8Array.from([...s, 0]), m, pub);
+      same("key too long", s, m, Uint8Array.from([...pub, 0]));
+      same("empty signature", new Uint8Array(0), m, pub);
+      const sL = s.slice(); sL.set(toLe(L), 32); same("S = L", sL, m, pub);
+      const sTop = s.slice(); sTop[63]! |= 0xe0; same("S with the top bits set", sTop, m, pub);
     }
     expect(valid).toBe(600);
     expect(disagreements).toEqual([]);
+  });
+
+  it("RT-ED-10: Project Wycheproof's Ed25519 vectors: both checks agree, and match every valid/invalid verdict", () => {
+    // Vendored, inert test data (test/vectors/wycheproof/README.md: source, commit, license).
+    const file = fs.readFileSync(new URL("./vectors/wycheproof/ed25519_test.json", import.meta.url));
+    expect(crypto.createHash("sha256").update(file).digest("hex")).toBe("ea80ffebac085e21cb9d3e903e7fa2b448d96702da5b31f061d0b83b430b74b3");
+    const data = JSON.parse(file.toString("utf8")) as {
+      algorithm: string; numberOfTests: number;
+      testGroups: { publicKey: { curve: string; pk: string }; tests: { tcId: number; comment: string; flags: string[]; msg: string; sig: string; result: "valid" | "invalid" | "acceptable" }[] }[];
+    };
+    expect(data.algorithm).toBe("EDDSA");
+    const verdicts: Record<string, { valid: number; invalid: number; acceptable: number }> = { accepted: { valid: 0, invalid: 0, acceptable: 0 }, refused: { valid: 0, invalid: 0, acceptable: 0 } };
+    const wrong: string[] = [];
+    let n = 0;
+    for (const g of data.testGroups) {
+      expect(g.publicKey.curve).toBe("edwards25519");
+      for (const t of g.tests) {
+        n++;
+        const ok = same(`wycheproof ${t.tcId}`, hex(t.sig), hex(t.msg), hex(g.publicKey.pk));
+        verdicts[ok ? "accepted" : "refused"]![t.result]++;
+        if ((t.result === "valid" && !ok) || (t.result === "invalid" && ok)) wrong.push(`${t.tcId} (${t.result}, ${t.flags.join("/")}): ${ok ? "accepted" : "refused"}`);
+      }
+    }
+    expect(n).toBe(data.numberOfTests);
+    expect(disagreements).toEqual([]);
+    expect(wrong).toEqual([]);
+    // "acceptable" vectors may go either way in the standard; the counts are pinned so a change of
+    // behaviour is noticed and reviewed. Today both checks refuse the 8 small-order keys and accept
+    // the 21 mixed-order ones (RFC 8032 without the cofactor). Only the engine's embedded keys are
+    // ever trusted, and they are full-order (strict-signature.test.ts), so no such key can be used.
+    expect(verdicts).toMatchInlineSnapshot(`
+      {
+        "accepted": {
+          "acceptable": 21,
+          "invalid": 0,
+          "valid": 117,
+        },
+        "refused": {
+          "acceptable": 8,
+          "invalid": 64,
+          "valid": 0,
+        },
+      }
+    `);
   });
 
   it("RT-ED-7: small-order and non-canonical keys and R values (where permissive checks differ) are refused by both", () => {

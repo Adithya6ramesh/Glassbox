@@ -13,8 +13,9 @@
 // (as the uploader would have saved it), so every run checks that file (the light check, with the
 // native Ed25519 check). Only a ruleset signed by a key this engine trusts runs the signature check
 // itself; any other file is refused before it. Without --rules: no saved rules.
-// Usage: node packages/hook/scripts/timing.mjs [--warm N] [--cold N] [--json out.json] [--rules file]
+// Usage: node packages/hook/scripts/timing.mjs [--warm N] [--cold N] [--json out.json] [--rules file | --throwaway-key]
 // The hook writes its state into a throwaway folder (--home), never into ~/.glassbox.
+import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -38,19 +39,61 @@ const FILE = opt("--file", "");
 // --gate <baseline.json> fails the run when start-up regressed (see timing-gate.mjs).
 const GATE = opt("--gate", "");
 const RULES = opt("--rules", "");
+// --throwaway-key: real hook processes with saved rules, signed for real, on any machine (CI
+// included) without the offline key. A key is made at run time; a temporary copy of the bundle
+// trusts it in place of the embedded key (the one key literal swapped, checked to occur exactly
+// once); a re-signed copy of the built-in baseline plus a one-rule private ruleset are saved in
+// the throwaway home. Before timing, a probe command must be denied by that private rule, which
+// proves both files passed the full check (signature included). The shipped bundle is untouched.
+const THROWAWAY = args.includes("--throwaway-key");
 
 const hookDir = fileURLToPath(new URL("..", import.meta.url));
-const MAIN = FILE ? path.resolve(FILE) : path.join(hookDir, "dist", ENTRY);
+let MAIN = FILE ? path.resolve(FILE) : path.join(hookDir, "dist", ENTRY);
 if (!fs.existsSync(MAIN)) {
   console.error("Build first: pnpm run build");
   process.exit(1);
 }
+if (THROWAWAY && RULES) throw new Error("--throwaway-key and --rules: choose one");
+if (THROWAWAY && !MAIN.endsWith(".mjs")) throw new Error("--throwaway-key needs the bundle (--entry bundle/main.mjs or --file <main.mjs>)");
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "gbx-hook-timing-"));
 const home = path.join(work, "home");
 const project = path.join(home, "proj");
 fs.mkdirSync(project, { recursive: true });
 let rulesNote = "no saved rules";
+const PROBE = "echo glassbox-timing-probe";
+if (THROWAWAY) {
+  const engine = (file) => import(new URL(`../../engine/dist/${file}`, import.meta.url).href).catch(() => {
+    throw new Error("--throwaway-key reads the built-in baseline and key from the engine build: pnpm run build");
+  });
+  const { EMBEDDED_BASELINE } = await engine("index.js");
+  const { EMBEDDED_TRUSTED_KEYS } = await engine("ruleset-verify.js");
+  if (EMBEDDED_TRUSTED_KEYS.length !== 1) throw new Error("--throwaway-key expects exactly one embedded key");
+  const embedded = EMBEDDED_TRUSTED_KEYS[0];
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const fresh = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url");
+  const literal = new RegExp(`\\[\\s*${[...embedded.publicKey].join("\\s*,\\s*")}\\s*\\]`, "g");
+  const text = fs.readFileSync(MAIN, "utf8");
+  const found = text.match(literal)?.length ?? 0;
+  if (found !== 1) throw new Error(`--throwaway-key: the embedded key literal occurs ${found} times in ${path.basename(MAIN)} (expected 1)`);
+  MAIN = path.join(work, "main.mjs");
+  fs.writeFileSync(MAIN, text.replace(literal, `[${[...fresh].join(",")}]`));
+  const sign = (payload) => {
+    const body = Buffer.from(JSON.stringify(payload), "utf8");
+    const msg = Buffer.concat([Buffer.from("glassbox-ruleset-v1\0", "utf8"), body]);
+    return JSON.stringify({ format: "glassbox-ruleset-envelope/v1", payload: body.toString("base64"), signatures: [{ keyId: embedded.keyId, alg: "ed25519", sig: crypto.sign(null, msg, privateKey).toString("base64") }] });
+  };
+  const now = Date.now();
+  const dates = { createdAt: new Date(now - 86_400_000).toISOString().replace(/\.\d+Z$/, "Z"), expiresAt: new Date(now + 365 * 86_400_000).toISOString().replace(/\.\d+Z$/, "Z"), minEngineVersion: "0.0.0" };
+  const dir = path.join(home, ".glassbox", "rules");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, "baseline.json"), sign({ rulesetId: EMBEDDED_BASELINE.rulesetId, channel: "baseline", version: EMBEDDED_BASELINE.version, sequence: EMBEDDED_BASELINE.sequence, ...dates, irreversibleTags: EMBEDDED_BASELINE.irreversibleTags, rules: EMBEDDED_BASELINE.rules }), { mode: 0o600 });
+  fs.writeFileSync(path.join(dir, "private.json"), sign({ rulesetId: "glassbox-private", channel: "private", version: "timing", sequence: 1, ...dates, rules: [{
+    id: "PV-TIMING-001", revision: 1, category: "hygiene", severity: "critical", confidence: 1, surfaces: ["call"], target: {}, views: ["norm"],
+    matcher: { type: "regex", pattern: PROBE }, suppressible: false, explanation: "Timing probe.", remediation: "None.", testCases: { positive: [], negative: [] },
+  }] }), { mode: 0o600 });
+  rulesNote = `saved baseline (${EMBEDDED_BASELINE.rules.length} rules) + private ruleset, signed with a throwaway key`;
+}
 if (RULES) {
   const text = fs.readFileSync(RULES, "utf8");
   const channel = JSON.parse(Buffer.from(JSON.parse(text).payload, "base64").toString("utf8")).channel;
@@ -126,6 +169,16 @@ function stats(samples) {
 const allow = timeOnce([MAIN, "pre", "--home", home], JSON.stringify(payloads["pre-allow"]()));
 const deny = timeOnce([MAIN, "pre", "--home", home], JSON.stringify(payloads["pre-deny"]()));
 if (allow.stdout !== "" || !deny.stdout.includes("\"deny\"")) throw new Error("scenario check failed");
+if (THROWAWAY) {
+  const probe = timeOnce([MAIN, "pre", "--home", home], JSON.stringify({ ...payloads["pre-allow"](), tool_input: { command: PROBE, description: "x" } }));
+  if (!probe.stdout.includes("\"deny\"")) throw new Error("--throwaway-key: the saved rulesets weren't used (the probe command wasn't denied)");
+  // And neither file was refused (a refused baseline would fall back to the built-in one quietly).
+  const spool = path.join(home, ".glassbox", "spool");
+  const events = fs.existsSync(spool) ? fs.readdirSync(spool).filter((f) => f.endsWith(".jsonl")).map((f) => fs.readFileSync(path.join(spool, f), "utf8")).join("\n") : "";
+  if (events.length === 0) throw new Error("--throwaway-key: the hook recorded no events");
+  const problem = events.match(/rules-(refused|tampered|downgrade|wrong-channel|unsafe)/);
+  if (problem) throw new Error(`--throwaway-key: the hook reported ${problem[0]} for the saved rules`);
+}
 
 const results = {};
 // Warm.
