@@ -31,7 +31,7 @@ jobs:
       - run: node --test scripts/check-unicode.test.mjs
 
   engine-mutations:
-    # Breaks each ruleset trust and verdict rule on purpose; the tests must notice every one.
+    # Breaks each ruleset trust and verdict rule, and each rules fetch/use rule, on purpose; the tests must notice every one.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -44,6 +44,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm -r run build
       - run: node scripts/engine-mutations.mjs
 
   check:

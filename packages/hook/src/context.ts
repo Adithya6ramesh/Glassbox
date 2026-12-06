@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import * as v from "valibot";
-import { ACTION_TAGS, EMBEDDED_BASELINE, type ApprovalMode, type RememberedRule, type SessionContext, type SessionGrant } from "@glassbox-ai/engine";
+import { ACTION_TAGS, type ApprovalMode, type LoadedRuleset, type RememberedRule, type SessionContext, type SessionGrant, type TrustedKey } from "@glassbox-ai/engine";
 import type { OutputFlags } from "./reply.js";
 import type { Store } from "./store.js";
 
@@ -25,6 +25,11 @@ export interface HookEnv {
   managedSettingsPaths?: string[] | undefined;
   /** performance.now() when the hook process started its own code. */
   startedAtMs?: number | undefined;
+  /**
+   * Tests only: keys to trust for saved rulesets instead of the engine's embedded ones. The hook
+   * process never sets it (main.ts), and it is never read from the environment.
+   */
+  trustedKeys?: readonly TrustedKey[] | undefined;
 }
 
 export interface Config {
@@ -125,6 +130,8 @@ export function buildContext(a: {
   sessionGrants?: SessionGrant[];
   /** The engine's time limit for this check (the engine's own default is 100 ms). */
   hardStopMs: number;
+  /** The rules in force: the saved rulesets (rules-cache.ts), or the built-in baseline. */
+  ruleset: LoadedRuleset;
 }): SessionContext {
   const { env } = a;
   // The working folder in its real long form. On Windows it can arrive as an 8.3 short name
@@ -151,8 +158,7 @@ export function buildContext(a: {
     servers: [],
     signals: a.store.readSignals(a.sessionId),
     policy: { mode: a.config.mode },
-    // Steps 2-3: no rules cache is ever written; the embedded baseline is always used.
-    ruleset: EMBEDDED_BASELINE,
+    ruleset: a.ruleset,
     limits: { hardStopMs: a.hardStopMs },
   };
 }

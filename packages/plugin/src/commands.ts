@@ -7,8 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import * as v from "valibot";
 import { HARD_FLOOR_TAGS, type ActionTag } from "@glassbox-ai/engine";
-import { approveIfUnchanged, hasSettingsSnapshot, listSettingsReviews, parseSettingsBytes, readLastApproved, readSettingsFile, setAsideUntrustedSettingsState, settingsFiles } from "@glassbox-ai/hook";
-import { isPlainRecord, PairPollResponse, PairStartResponse, PreToolUseOutput, ServerUrl, SpoolEvent, type PairStartRequest } from "@glassbox-ai/protocol";
+import { approveIfUnchanged, hasSettingsSnapshot, loadSavedRules, RULES_LOG_FILE, rulesDir, rulesFile, listSettingsReviews, parseSettingsBytes, readLastApproved, readSettingsFile, setAsideUntrustedSettingsState, settingsFiles } from "@glassbox-ai/hook";
+import { isPlainRecord, PairPollResponse, PairStartResponse, PreToolUseOutput, RulesLogEntry, ServerUrl, SpoolEvent, type PairStartRequest } from "@glassbox-ai/protocol";
 import { checkOwnerOnly, makeOwnerOnly } from "./acl.js";
 import { shown } from "./display.js";
 import { confirmHuman } from "./human.js";
@@ -381,6 +381,28 @@ export function statusCommand(c: CliCtx): number {
 }
 
 /** Plain local lines from the redacted summary fields (the server's sentences are private). */
+/** A rules notice in plain words (channel names: "baseline" and "your account's"). */
+export function rulesNoticeText(e: { channel: string; outcome: keyof typeof messages.rulesNotice; sequence?: number | undefined; keyIds?: string[] | undefined }): string {
+  const ch = e.channel === "private" ? "your account's" : "baseline";
+  const text = messages.rulesNotice[e.outcome](ch, e.sequence === undefined ? "" : ` (#${e.sequence})`, (e.keyIds ?? []).join(", "));
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** ~/.glassbox/rules/log.jsonl (written by the uploader), newest last. A link is never read. */
+export function rulesLog(home: string): v.InferOutput<typeof RulesLogEntry>[] {
+  const file = path.join(rulesDir(home), RULES_LOG_FILE);
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile() || st.size > 1024 * 1024 || fs.lstatSync(rulesDir(home)).isSymbolicLink()) return [];
+  } catch { return []; }
+  const out: v.InferOutput<typeof RulesLogEntry>[] = [];
+  for (const l of fs.readFileSync(file, "utf8").split("\n")) {
+    if (!l.trim()) continue;
+    try { const p = v.safeParse(RulesLogEntry, JSON.parse(l)); if (p.success) out.push(p.output); } catch { /* skip */ }
+  }
+  return out;
+}
+
 export function tailLines(home: string, n = 30): string[] {
   const events: v.InferOutput<typeof SpoolEvent>[] = [];
   for (const dir of ["spool", "outbox"]) {
@@ -394,12 +416,17 @@ export function tailLines(home: string, n = 30): string[] {
       for (const r of raw) { const p = v.safeParse(SpoolEvent, r); if (p.success) events.push(p.output); }
     }
   }
-  events.sort((a, b) => a.ts.localeCompare(b.ts));
-  return events.slice(-n).map((e) => {
-    const what = e.summary.cmd ?? e.summary.path ?? e.summary.host ?? e.summary.toolName ?? "";
-    const result = e.outcome ?? e.appliedAs ?? e.verdict ?? "";
-    return `${e.ts.slice(11, 19)}  ${shown(e.tool?.name ?? e.kind, 30).padEnd(12)} ${shown(what, 80)}${result ? `  → ${shown(result, 30)}` : ""}`;
-  });
+  // Rules notices come from the rules log (it keeps them after they are sent); their spooled copies are skipped.
+  const rows: { ts: string; line: string }[] = rulesLog(home).map((r) => ({ ts: r.ts, line: `${r.ts.slice(11, 19)}  ${"rules".padEnd(12)} ${shown(rulesNoticeText(r), 200)}` }));
+  for (const e of events) if (e.kind !== "rules") rows.push({ ts: e.ts, line: eventLine(e) });
+  rows.sort((a, b) => a.ts.localeCompare(b.ts));
+  return rows.slice(-n).map((r) => r.line);
+}
+
+function eventLine(e: v.InferOutput<typeof SpoolEvent>): string {
+  const what = e.summary.cmd ?? e.summary.path ?? e.summary.host ?? e.summary.toolName ?? "";
+  const result = e.outcome ?? e.appliedAs ?? e.verdict ?? "";
+  return `${e.ts.slice(11, 19)}  ${shown(e.tool?.name ?? e.kind, 30).padEnd(12)} ${shown(what, 80)}${result ? `  → ${shown(result, 30)}` : ""}`;
 }
 
 export function tailCommand(c: CliCtx, n = 30): number {
@@ -474,6 +501,8 @@ export function doctorChecks(c: CliCtx, d: Deps): DoctorCheck[] {
   const quiet = !reviews.unsafe && reviews.reviews.length === 0;
   add(quiet, D.reviewLabel, quiet ? D.reviewOk : D.reviewWaiting);
 
+  add(...rulesCheck(c.hook.glassboxHome));
+
   const revoked = fs.existsSync(gb(c, "revoked.json"));
   add(!revoked, D.accountLabel, revoked ? D.accountRevoked : fs.existsSync(gb(c, "device.key")) ? D.accountConnected : D.accountNone);
 
@@ -492,6 +521,28 @@ export function doctorChecks(c: CliCtx, d: Deps): DoctorCheck[] {
     add(bad.length === 0, D.filesLabel, bad.length === 0 ? D.filesOk : D.filesChanged(bad.length, bad.slice(0, 5).map((b) => shown(b, 100)).join(", ")));
   }
   return checks;
+}
+
+/** The doctor's rules line: which rules are in use, and the last notice per channel if it needs attention. */
+export function rulesCheck(home: string, nowMs = Date.now()): [boolean, string, string] {
+  const D = messages.doctor;
+  const saved = loadSavedRules(home, new Date(nowMs).toISOString());
+  if (saved.ruleset.protectionDegraded || saved.degradedReasons.some((r) => r !== "rules-refused")) return [false, D.rulesLabel, D.rulesBroken];
+  const log = rulesLog(home);
+  const latest = new Map<string, (typeof log)[number]>();
+  for (const e of log) latest.set(e.channel, e);
+  const parts: string[] = [];
+  const r = saved.ruleset;
+  const downloaded = ["baseline", "private"].some((ch) => fs.existsSync(rulesFile(home, ch as "baseline")));
+  parts.push(downloaded ? D.rulesInUse(r.version, r.privateLayer?.sequence ?? null) : D.rulesBuiltIn);
+  if (r.expired) parts.push(D.rulesExpired);
+  let ok = true;
+  for (const e of latest.values()) {
+    if (e.outcome === "updated" || e.outcome === "expired") continue;
+    if (e.outcome === "tampered" || e.outcome === "revoked-key" || e.outcome === "downgrade") ok = false;
+    parts.push(D.rulesLast(rulesNoticeText(e)));
+  }
+  return [ok, D.rulesLabel, shown(parts.join("; "), 600)];
 }
 
 export async function doctorCommand(c: CliCtx, d: Deps, fix: boolean): Promise<number> {

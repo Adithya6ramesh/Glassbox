@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { runHook } from "@glassbox-ai/hook";
 import { kick, LOCK_STALE_MS, runUploader } from "../src/index.js";
-import { acceptAll, batchOf, clock, fakeFetch, makeHome } from "./helpers.js";
+import { acceptAll, batchOf, clock, eventPosts, fakeFetch, makeHome, noRules } from "./helpers.js";
 
 const record = () => {
   const calls: { cmd: string; args: string[]; opts: unknown }[] = [];
@@ -72,9 +72,9 @@ describe("hook → uploader", () => {
     expect(JSON.stringify(meta)).not.toContain(project); // a hash and a label, not the path
 
     const c = clock(Date.now());
-    const f = fakeFetch(acceptAll);
+    const f = fakeFetch(noRules(acceptAll));
     await runUploader({ glassboxHome: home, fetch: f.fn, ...c, heartbeatMs: 60_000, activeWindowMs: 60_000, idleExitMs: 0 });
-    const events = f.requests.flatMap((q) => batchOf(q).events);
+    const events = eventPosts(f.requests).flatMap((q) => batchOf(q).events);
     expect(events.some((e) => e.kind === "session_start" && e.sessionId === sid)).toBe(true);
     expect(events.some((e) => e.kind === "heartbeat" && e.sessionId === sid)).toBe(true);
   });

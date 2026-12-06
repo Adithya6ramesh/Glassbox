@@ -181,9 +181,26 @@ export const messages = {
     accountConnected: "connected",
     accountNone: "not connected (optional)",
     accountRevoked: "this computer was disconnected on the website. To reconnect, run:  glassbox login",
+    rulesLabel: "Rules",
+    rulesBuiltIn: "built-in rules (no downloaded rules yet)",
+    rulesInUse: (baseline: string, privateSeq: number | null) => `baseline ${baseline}${privateSeq === null ? "" : `, your account's rules #${privateSeq}`}`,
+    rulesExpired: "expired; still in use until new rules arrive",
+    rulesBroken: "a downloaded rules file was changed, replaced or rolled back on this computer, so Glassbox ignores it and uses its built-in rules. Delete baseline.json and private.json in ~/.glassbox/rules (keep state.json); Glassbox downloads them again while Claude Code is running",
+    rulesLast: (text: string) => `last notice: ${text}`,
     filesLabel: "Plugin files",
     filesOk: "unchanged since they were installed",
     filesChanged: (n: number, names: string) => `${n} file${n === 1 ? "" : "s"} changed since install (${names}). Run:  glassbox install`,
+  },
+
+  // ── Rules notices (glassbox tail, doctor) ──
+  rulesNotice: {
+    updated: (ch: string, seq: string) => `New ${ch} rules in use${seq}`,
+    "needs-newer-glassbox": (ch: string) => `New ${ch} rules need a newer Glassbox, so the current ones stay in use. Update Glassbox`,
+    "revoked-key": (ch: string, _seq: string, keys: string) => `${ch} rules were signed with a revoked key (${keys}). Refused unless also signed with a current key`,
+    tampered: (ch: string) => `${ch} rules failed the signature check (they may have been tampered with). Refused; the current ones stay in use`,
+    invalid: (ch: string) => `${ch} rules couldn't be used. Refused; the current ones stay in use`,
+    downgrade: (ch: string) => `Older ${ch} rules than the ones in use were offered. Refused`,
+    expired: (ch: string, seq: string) => `The ${ch} rules in use${seq} have expired. They stay in use until new ones arrive`,
   },
 
   // ── Labels in the settings check (summary.ts) ──
