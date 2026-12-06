@@ -1,6 +1,6 @@
 import * as v from "valibot";
 import { describe, expect, it } from "vitest";
-import { EventBatch, EventBatchResponse, EventEnvelope, LIMITS, OUTCOME_LABELS, OUTCOMES, SpoolEvent } from "../src/index.js";
+import { EventBatch, EventBatchResponse, EventEnvelope, LIMITS, OUTCOME_LABELS, OUTCOMES, RULES_OUTCOMES, RulesLogEntry, SpoolEvent } from "../src/index.js";
 
 let seq = 0;
 const ulid = (n: number) => `01J${String(n).padStart(23, "0")}`;
@@ -181,5 +181,40 @@ describe("evidence for 'protection may be off' (prompt events, unchecked calls, 
       expect(ok(stop(bad)), JSON.stringify(bad)).toBe(false);
     }
     expect(ok(envelope({ kind: "tool_post", outcome: "ran", turn: { toolUses: 1, unchecked: 0, transcript: "read" } }))).toBe(false);
+  });
+});
+
+describe("rules events (part 2: fetched rulesets)", () => {
+  const noTool = { tool: undefined, verdict: undefined, appliedAs: undefined, actionRisk: undefined, summary: {} };
+  const rules = (r: unknown) => envelope({ kind: "rules", ...noTool, rules: r });
+  const spoolOk = (x: Record<string, unknown>) => v.safeParse(SpoolEvent, Object.fromEntries(Object.entries(x).filter(([k]) => k !== "deviceSeq"))).success;
+
+  it("every outcome is accepted on kind rules, with an optional sequence and key ids", () => {
+    for (const outcome of RULES_OUTCOMES) {
+      expect(ok(rules({ channel: "private", outcome })), outcome).toBe(true);
+      expect(spoolOk(rules({ channel: "baseline", outcome, sequence: 7, keyIds: ["gbx-2026-a"] })), outcome).toBe(true);
+    }
+  });
+
+  it("RT-RF-P1: `rules` only on kind rules, and kind rules needs it (both schemas)", () => {
+    expect(ok(envelope({ rules: { channel: "private", outcome: "tampered" } }))).toBe(false);
+    expect(spoolOk(envelope({ rules: { channel: "private", outcome: "tampered" } }))).toBe(false);
+    expect(ok(envelope({ kind: "rules", ...noTool }))).toBe(false);
+    expect(spoolOk(envelope({ kind: "rules", ...noTool }))).toBe(false);
+  });
+
+  it("RT-RF-P2: unknown channels, outcomes, bad key ids and junk sequences are refused", () => {
+    for (const bad of [
+      { channel: "admin", outcome: "updated" }, { channel: "private", outcome: "disabled" },
+      { channel: "private", outcome: "updated", sequence: -1 }, { channel: "private", outcome: "updated", sequence: 1.5 },
+      { channel: "private", outcome: "revoked-key", keyIds: ["a b"] }, { channel: "private", outcome: "revoked-key", keyIds: ["x".repeat(65)] },
+      { channel: "private", outcome: "revoked-key", keyIds: Array.from({ length: 11 }, (_, i) => `k${i}`) },
+      { channel: "private", outcome: "revoked-key", keyIds: ["\u202eevil"] },
+    ]) expect(ok(rules(bad)), JSON.stringify(bad)).toBe(false);
+  });
+
+  it("the local log line has a timestamp and the same fields; unknown fields are dropped", () => {
+    expect(v.parse(RulesLogEntry, { ts: "2026-12-06T10:00:00Z", channel: "private", outcome: "expired", sequence: 3, extra: 1 })).toEqual({ ts: "2026-12-06T10:00:00Z", channel: "private", outcome: "expired", sequence: 3 });
+    expect(v.safeParse(RulesLogEntry, { channel: "private", outcome: "expired" }).success).toBe(false);
   });
 });

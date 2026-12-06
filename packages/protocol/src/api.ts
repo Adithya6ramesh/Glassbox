@@ -2,6 +2,7 @@
 // CLI and uploader talk to. Pure schemas: the CLI, the uploader and the server all validate the
 // same shapes. Object schemas strip unknown fields.
 import * as v from "valibot";
+import { RULES_CHANNELS } from "./event.js";
 
 const Text = (max: number) => v.pipe(v.string(), v.minLength(1), v.maxLength(max));
 /** Printable, no control or bidi-override characters (shown to people on the confirm screen). */
@@ -74,3 +75,16 @@ export type PairPollResponse = v.InferOutput<typeof PairPollResponse>;
 
 /** POST /api/v1/devices/revoke (device token): the device revokes itself (`glassbox logout`). */
 export const RevokeResponse = v.object({ revoked: v.literal(true) });
+
+/**
+ * GET /api/v1/rules?channel=<baseline|private>&engine=<x.y.z> (device token). The server answers
+ * with the newest unexpired signed ruleset of the channel that this engine version can use, or
+ * 204 when there is none; 304 when it matches If-None-Match. The body is the signed envelope.
+ */
+export const RULES_PATH = "/api/v1/rules";
+/** Largest ruleset the device downloads (the engine refuses bigger envelopes too). */
+export const RULES_MAX_BYTES = 4 * 1024 * 1024;
+/** The engine version as sent: plain x.y.z (a pre-release suffix is left out). */
+export const EngineVersionParam = v.pipe(v.string(), v.regex(/^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$/, "not an x.y.z version"));
+export const RulesQuery = v.object({ channel: v.picklist(RULES_CHANNELS), engine: EngineVersionParam });
+export type RulesQuery = v.InferOutput<typeof RulesQuery>;

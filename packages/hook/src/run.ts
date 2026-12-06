@@ -9,6 +9,7 @@ import { failReply, isReadOnlyTool, type FailCause } from "./failrules.js";
 import { blockingReasonOf, configChangeBlockReply, EMPTY_REPLY, preReply, type Reply } from "./reply.js";
 import { checkSettings, onConfigChange, SETTINGS_UNVERIFIED_REASON, type SettingsRecord } from "./settings-guard.js";
 import crypto from "node:crypto";
+import { loadSavedRules } from "./rules-cache.js";
 import { Store, type PendingDecision } from "./store.js";
 import { summarize } from "./summary.js";
 import { turnCounts, type TurnCounts } from "./turn.js";
@@ -95,6 +96,19 @@ function openSession(input: HookInput, env: HookEnv): Session & { remembered: Re
     input, store, config, remembered,
     base: { sessionId: input.session_id, mode: config.mode, project, degradedReasons, startedAtMs: env.startedAtMs },
   };
+}
+
+/**
+ * The rules for this tool call: the saved rulesets checked again (light check), or the built-in
+ * baseline. Why a saved file couldn't be used is added to the session's degraded reasons.
+ */
+function rulesFor(s: Session, env: HookEnv) {
+  const r = loadSavedRules(env.glassboxHome, new Date(Date.now()).toISOString(), env.trustedKeys);
+  if (r.degradedReasons.length > 0) {
+    s.base = { ...s.base, degradedReasons: [...new Set([...s.base.degradedReasons, ...r.degradedReasons])] };
+    note({ degraded: s.base.degradedReasons });
+  }
+  return r.ruleset;
 }
 
 /**
@@ -261,7 +275,7 @@ function handlePre(input: Extract<HookInput, { hook_event_name: "PreToolUse" }>,
   try { s.store.markChecked(input.session_id, input.tool_use_id); } catch { /* never blocks the check */ }
   const ctx = buildContext({
     sessionId: input.session_id, cwd: input.cwd, toolInput: input.tool_input, env, store: s.store, config: s.config,
-    projectIdHash: s.base.project.idHash, remembered: s.remembered.rules, hardStopMs: HARD_STOP_MS.pre,
+    projectIdHash: s.base.project.idHash, remembered: s.remembered.rules, hardStopMs: HARD_STOP_MS.pre, ruleset: rulesFor(s, env),
     sessionGrants: s.store.readGrants(input.session_id),
   });
   const d = checkToolCall(toolCall(input.tool_name, input.tool_input, input.agent_type), ctx);
@@ -357,7 +371,7 @@ function handlePost(input: Extract<HookInput, { hook_event_name: "PostToolUse" }
     }
     const ctx = buildContext({
       sessionId: input.session_id, cwd: input.cwd, toolInput: input.tool_input, env, store: s.store, config: s.config,
-      projectIdHash: s.base.project.idHash, remembered: s.remembered.rules, hardStopMs: HARD_STOP_MS.post,
+      projectIdHash: s.base.project.idHash, remembered: s.remembered.rules, hardStopMs: HARD_STOP_MS.post, ruleset: rulesFor(s, env),
     });
     const call = toolCall(input.tool_name, input.tool_input, input.agent_type);
     const d = checkToolResult({ call, result: input.tool_response }, ctx);

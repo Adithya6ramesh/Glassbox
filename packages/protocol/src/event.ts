@@ -128,6 +128,35 @@ export const OUTCOME_LABELS: Readonly<Record<Outcome, string>> = {
   unknown: "Outcome unknown",
 };
 
+/** The two signed rule channels the device fetches (GET /api/v1/rules?channel=). */
+export const RULES_CHANNELS = ["baseline", "private"] as const;
+export type RulesChannel = (typeof RULES_CHANNELS)[number];
+
+/**
+ * What happened to a fetched or saved ruleset (`rules` events, and ~/.glassbox/rules/log.jsonl).
+ * - updated: a new ruleset passed the full check and is now in use
+ * - needs-newer-glassbox: signed by a key this Glassbox doesn't know, or needs a newer engine (kept the old rules)
+ * - revoked-key: signed with a revoked key (a security event; refused unless a trusted signature is also valid)
+ * - tampered: claims a trusted key but the signature doesn't match (refused)
+ * - invalid: validly signed but not usable (bad rules, wrong channel); refused, kept the old rules
+ * - downgrade: older than one already accepted (refused)
+ * - expired: the ruleset in use has passed its expiry date; it stays in force until a newer one arrives
+ */
+export const RULES_OUTCOMES = ["updated", "needs-newer-glassbox", "revoked-key", "tampered", "invalid", "downgrade", "expired"] as const;
+export type RulesOutcome = (typeof RULES_OUTCOMES)[number];
+
+const rulesNoticeEntries = {
+  channel: v.picklist(RULES_CHANNELS),
+  outcome: v.picklist(RULES_OUTCOMES),
+  sequence: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0))),
+  keyIds: v.optional(v.pipe(v.array(v.pipe(Text(64), v.regex(/^[A-Za-z0-9._-]+$/, "not a key id"))), v.maxLength(10))),
+};
+export const RulesNotice = v.object(rulesNoticeEntries);
+export type RulesNotice = v.InferOutput<typeof RulesNotice>;
+/** One line of ~/.glassbox/rules/log.jsonl (shown by `glassbox tail`). */
+export const RulesLogEntry = v.object({ ts: Timestamp, ...rulesNoticeEntries });
+export type RulesLogEntry = v.InferOutput<typeof RulesLogEntry>;
+
 /** Claude Code's tool_use_id: pairs a tool_pre event with its tool_post event. */
 export const CallId = v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,128}$/, "bad call id"));
 
@@ -136,7 +165,7 @@ const baseEntries = {
   eventId: EventId,
   ts: Timestamp,
   sessionId: SessionId,
-  kind: v.picklist(["session_start", "tool_pre", "tool_post", "session_stop", "session_end", "heartbeat", "degraded", "self_protection", "settings_change", "prompt"]),
+  kind: v.picklist(["session_start", "tool_pre", "tool_post", "session_stop", "session_end", "heartbeat", "degraded", "self_protection", "settings_change", "prompt", "rules"]),
   callId: v.optional(CallId),
   outcome: v.optional(v.picklist(OUTCOMES)),
   /** tool_post only: this call ran (or was refused) without a Glassbox check (PreToolUse didn't see it). */
@@ -150,6 +179,8 @@ const baseEntries = {
     unchecked: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(100_000)),
     transcript: v.picklist(["read", "unreadable"]),
   })),
+  /** rules events only: what happened to a ruleset. */
+  rules: v.optional(RulesNotice),
   /** false when the engine asked for a result rewrite that wasn't applied (output flag off, or no known shape). */
   resultRewriteApplied: v.optional(v.boolean()),
   tool: v.optional(v.object({ name: Text(256), server: v.optional(Text(128)), builtin: v.boolean() })),
@@ -193,6 +224,7 @@ const checkToolHasTool = (e: Base) => !isToolKind(e) || e.tool !== undefined;
 const checkOutcomeOnPost = (e: Base) => e.outcome === undefined || e.kind === "tool_post";
 const checkUncheckedOnPost = (e: Base) => e.unchecked === undefined || e.kind === "tool_post";
 const checkTurn = (e: Base) => e.turn === undefined || (e.kind === "session_stop" && e.turn.unchecked <= e.turn.toolUses);
+const checkRules = (e: Base) => (e.kind === "rules") === (e.rules !== undefined);
 const checkDegraded = (e: Base) => e.degraded || e.degradedReasons === undefined;
 const checkSize = (e: Base) => utf8(JSON.stringify(e)) <= (e.content === undefined ? LIMITS.eventBytes : LIMITS.eventWithContentBytes);
 
@@ -207,6 +239,7 @@ export const SpoolEvent = v.pipe(
   v.check((e) => checkOutcomeOnPost(e), "outcome only on tool_post"),
   v.check((e) => checkUncheckedOnPost(e), "unchecked only on tool_post"),
   v.check((e) => checkTurn(e), "turn counts only on session_stop, unchecked ≤ toolUses"),
+  v.check((e) => checkRules(e), "rules events need `rules`, and only they carry it"),
   v.check((e) => checkDegraded(e), "degradedReasons without degraded"),
   v.check((e) => checkSize(e), "event too large"),
 );
@@ -218,6 +251,7 @@ export const EventEnvelope = v.pipe(
   v.check((e) => checkOutcomeOnPost(e), "outcome only on tool_post"),
   v.check((e) => checkUncheckedOnPost(e), "unchecked only on tool_post"),
   v.check((e) => checkTurn(e), "turn counts only on session_stop, unchecked ≤ toolUses"),
+  v.check((e) => checkRules(e), "rules events need `rules`, and only they carry it"),
   v.check((e) => checkDegraded(e), "degradedReasons without degraded"),
   v.check((e) => checkSize(e), "event too large"),
 );

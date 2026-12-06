@@ -10,9 +10,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as v from "valibot";
-import { ENGINE_VERSION, redact } from "@glassbox-ai/engine";
+import { ENGINE_VERSION, redact, type TrustedKey } from "@glassbox-ai/engine";
 import { eventSessionId, HOOK_VERSION, ulid } from "@glassbox-ai/hook";
 import { DeviceToken, EventBatch, EventBatchResponse, isPlainRecord, LIMITS, ServerUrl, SpoolEvent } from "@glassbox-ai/protocol";
+import { refreshRules, RULES_EVERY_MS } from "./rules.js";
 import { check, ensureDir, log, readJson, readText, removeFile, UnsafeState, writeAtomic } from "./state.js";
 
 export const BATCH_MAX_EVENTS = LIMITS.batchEvents;
@@ -42,6 +43,12 @@ export interface UploaderEnv {
   idleExitMs?: number;
   /** How often to look at the spool while running (5 s). */
   pollMs?: number;
+  /** How often to ask for new rules while a session is active (1 h; the first time straight away). */
+  rulesEveryMs?: number;
+  /** Tests only: keys to trust for fetched rulesets instead of the engine's embedded ones. */
+  trustedKeys?: readonly TrustedKey[];
+  /** Tests only: the engine version sent when fetching rules. */
+  engineVersion?: string;
 }
 
 export type UploaderStatus = "done" | "locked" | "not-logged-in" | "bad-config" | "revoked" | "unsafe-state" | "retry-later";
@@ -84,6 +91,7 @@ export async function runUploader(env: UploaderEnv): Promise<UploaderResult> {
     let failures = 0;
     let lastBusy = now();
     let nextBeat = now();
+    let nextRules = now();
     for (;;) {
       refresh();
       result.invalid += fillOutbox(home);
@@ -106,6 +114,11 @@ export async function runUploader(env: UploaderEnv): Promise<UploaderResult> {
       backoff = 0;
 
       const active = activeSessions(home, now(), activeWindowMs);
+      if (active.length > 0 && now() >= nextRules) {
+        await refreshRules({ home, server, token, fetch: fetchFn, nowMs: now(), sessions: active, trustedKeys: env.trustedKeys, engineVersion: env.engineVersion });
+        nextRules = now() + (env.rulesEveryMs ?? RULES_EVERY_MS);
+        continue; // send any notices now
+      }
       if (active.length > 0 && now() >= nextBeat) {
         writeHeartbeats(home, active, now());
         nextBeat = now() + heartbeatMs;

@@ -2,7 +2,7 @@
 // validate with these; unknown fields are dropped, and a token is never accepted where a code is.
 import * as v from "valibot";
 import { describe, expect, it } from "vitest";
-import { DeviceToken, PairPollRequest, PairPollResponse, PairStartRequest, PairStartResponse, RevokeResponse, ServerUrl } from "../src/index.js";
+import { DeviceToken, EngineVersionParam, PairPollRequest, PairPollResponse, PairStartRequest, PairStartResponse, RevokeResponse, RULES_MAX_BYTES, RULES_PATH, RulesQuery, ServerUrl } from "../src/index.js";
 
 const ok = <T extends v.GenericSchema>(s: T, x: unknown) => v.safeParse(s, x).success;
 
@@ -71,5 +71,18 @@ describe("ServerUrl (config.json `server`)", () => {
     for (const u of ["http://glassbox.example", "http://127.0.0.1.evil.example", "http://localhost.evil.example", "https://u:p@glassbox.example", "https://glassbox.example/?x=1", "https://glassbox.example/#x", "ftp://x", "glassbox.example", "https://", "http://0.0.0.0:80"]) {
       expect(ok(ServerUrl, u), u).toBe(false);
     }
+  });
+});
+
+describe("rules fetch request (GET /api/v1/rules)", () => {
+  it("channel and a plain x.y.z engine version; nothing else is kept", () => {
+    expect(RULES_PATH).toBe("/api/v1/rules");
+    expect(RULES_MAX_BYTES).toBe(4 * 1024 * 1024);
+    expect(v.parse(RulesQuery, { channel: "private", engine: "0.1.7", token: "x" })).toEqual({ channel: "private", engine: "0.1.7" });
+  });
+
+  it("RT-RF-P3: malformed engine versions and channels are refused (the server answers 400)", () => {
+    for (const engine of ["", "0.1", "0.1.7-rc.1", "v0.1.7", "01.1.7", "0.1.7 ", "1234567.0.0", "0.1.7\n", "0..7"]) expect(ok(EngineVersionParam, engine), JSON.stringify(engine)).toBe(false);
+    expect(ok(RulesQuery, { channel: "baseline;", engine: "0.1.7" })).toBe(false);
   });
 });

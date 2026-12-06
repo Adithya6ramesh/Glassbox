@@ -55,6 +55,12 @@ export function fakeFetch(reply: (req: Req, n: number) => { status: number; body
 /** Accept everything: { accepted: n, duplicates: 0, rejected: [] }. */
 export const acceptAll = (req: Req) => ({ status: 200, body: { accepted: (JSON.parse(req.body) as { events: unknown[] }).events.length, duplicates: 0, rejected: [] } });
 
+/** Part 2: rules requests (GET /api/v1/rules) get 204 "nothing new"; everything else goes to `reply`. */
+export const noRules = (reply: (req: Req, n: number) => ReturnType<Parameters<typeof fakeFetch>[0]>) => (req: Req, n: number) =>
+  (req.method === "GET" && req.url.includes("/api/v1/rules") ? { status: 204 } : reply(req, n));
+/** Only the event uploads (POST /api/v1/events). */
+export const eventPosts = (reqs: Req[]) => reqs.filter((r) => r.method === "POST" && r.url.endsWith("/api/v1/events"));
+
 export const batchOf = (req: Req) => v.parse(EventBatch, JSON.parse(req.body));
 
 /** A fake clock: sleep advances it. */

@@ -1,20 +1,24 @@
-// Mutation check for the engine's ruleset trust and verdict rules.
+// Mutation check for the engine's ruleset trust and verdict rules, and (part 2) for fetching,
+// saving and using signed rulesets in the uploader and the hook.
 //
 // Each entry breaks one rule in the source on purpose, runs the tests that should notice, and
 // expects them to FAIL. A break the tests don't notice means a rule isn't really tested. The
 // file is always restored, even on error. A break whose text isn't found exactly once is an
 // error too (the source moved and the entry needs updating), so no entry passes by accident.
 //
-// Usage: node scripts/engine-mutations.mjs        (from the repo root, after pnpm install)
+// Usage: node scripts/engine-mutations.mjs        (from the repo root, after pnpm install and a build:
+// the uploader tests import the built hook package)
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const FETCH_TESTS = ["packages/uploader/test/rules.test.ts"];
+const HOOK_RULES_TESTS = ["packages/hook/test/rules-cache.test.ts"];
 const RULESET_TESTS = ["packages/engine/test/ruleset/verify.test.ts", "packages/engine/test/ruleset/layering.test.ts", "packages/engine/test/ruleset/trusted-key.test.ts", "packages/engine/test/ruleset/ruleset.test.ts"];
 
-/** id, what it breaks, file, exact text, replacement. */
+/** id, what it breaks, file, exact text, replacement, [tests to run (default: the engine ruleset tests)]. */
 export const BREAKS = [
   ["EM1", "Laxest verdict wins (strictest-wins broken)", "packages/engine/src/policy/decide.ts",
     "(ORDER.indexOf(a) >= ORDER.indexOf(b) ? a : b)", "(ORDER.indexOf(a) >= ORDER.indexOf(b) ? b : a)"],
@@ -50,6 +54,30 @@ export const BREAKS = [
     '    if (Date.parse(c.payload.expiresAt) < Date.parse(c.now)) return fallback(null, ["expired"], c.seen);\n    return sequenceAndVersion(c.payload, c.minSequence, c.seen) ?? buildLoaded(c.payload, c.now, c.seen);'],
   ["EM13","The light entry loads the self-tests (slow hook start-up)", "packages/engine/src/ruleset-verify.ts",
     'export { combineRulesets } from "./ruleset/combine.js";', 'export { combineRulesets } from "./ruleset/combine.js";\nexport { runRuleSelfTests } from "./ruleset/selftest.js";'],
+  // Part 2: the uploader's fetch (packages/uploader/src/rules.ts).
+  ["RF1", "A ruleset for the other channel is saved", "packages/uploader/src/rules.ts",
+    'if (r.status === "ok" && r.channel === channel) return { save: true', 'if (r.status === "ok") return { save: true', FETCH_TESTS],
+  ["RF2", "A tampered ruleset is reported as merely invalid", "packages/uploader/src/rules.ts",
+    'r.degradedCause === "downgrade" ? "downgrade" : "tampered"', '"invalid"', FETCH_TESTS],
+  ["RF3", "Notices aren't deduplicated (an alarm every hour)", "packages/uploader/src/rules.ts",
+    "if (state.notified.includes(key)) return;", "", FETCH_TESTS],
+  ["RF4", "Redirects are followed (the device token could reach another host)", "packages/uploader/src/rules.ts",
+    'redirect: "error",', 'redirect: "follow",', FETCH_TESTS],
+  ["RF5", "No size cap on the downloaded ruleset", "packages/uploader/src/rules.ts",
+    "if (total > max) {", "if (false) {", FETCH_TESTS],
+  ["RF6", "An expired ruleset in use isn't reported", "packages/uploader/src/rules.ts",
+    'if (r.status === "ok" && r.channel === channel && r.expired)', "if (false)", FETCH_TESTS],
+  ["RF7", "The fetch ignores the high-water mark (downgrades saved)", "packages/uploader/src/rules.ts",
+    "const r = loadRuleset(got.text, { minSequence: highwater,", "const r = loadRuleset(got.text, { minSequence: 0,", FETCH_TESTS],
+  // Part 2: the hook's use of saved rulesets (packages/hook/src/rules-cache.ts).
+  ["RH1", "The hook ignores the saved private layer", "packages/hook/src/rules-cache.ts",
+    "ruleset: priv === null ? base : combineRulesets(base, priv)", "ruleset: base", HOOK_RULES_TESTS],
+  ["RH2", "The hook ignores the high-water mark (an older file put back is used)", "packages/hook/src/rules-cache.ts",
+    "minSequence: state.channels[channel]?.highwater ?? 0,", "minSequence: 0,", HOOK_RULES_TESTS],
+  ["RH3", "The hook uses a file saved under the wrong channel name", "packages/hook/src/rules-cache.ts",
+    'if (loaded.status === "ok" && loaded.channel !== channel) {', "if (false) {", HOOK_RULES_TESTS],
+  ["RH4", "The hook reads a rules folder that is a link", "packages/hook/src/rules-cache.ts",
+    'if (dir === "unsafe") return { ruleset: EMBEDDED_BASELINE, degradedReasons: ["rules-unsafe"] };', "", HOOK_RULES_TESTS],
 ];
 
 function vitest(files) {
@@ -58,9 +86,9 @@ function vitest(files) {
 }
 
 function main() {
-  if (vitest(RULESET_TESTS) !== 0) { console.error("engine-mutations: the tests fail before any break; fix them first."); process.exit(2); }
+  if (vitest([...RULESET_TESTS, ...FETCH_TESTS, ...HOOK_RULES_TESTS]) !== 0) { console.error("engine-mutations: the tests fail before any break; fix them first."); process.exit(2); }
   let bad = 0;
-  for (const [id, what, rel, from, to] of BREAKS) {
+  for (const [id, what, rel, from, to, tests = RULESET_TESTS] of BREAKS) {
     const file = path.join(root, rel);
     const original = readFileSync(file, "utf8");
     const n = original.split(from).length - 1;
@@ -68,7 +96,7 @@ function main() {
     let status;
     try {
       writeFileSync(file, original.replace(from, () => to));
-      status = vitest(RULESET_TESTS);
+      status = vitest(tests);
     } finally {
       writeFileSync(file, original);
     }

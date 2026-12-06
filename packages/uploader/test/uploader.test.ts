@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { BATCH_MAX_EVENTS, LOCK_STALE_MS, runUploader } from "../src/index.js";
-import { acceptAll, allText, batchOf, clock, fakeFetch, makeHome, spoolEvent, writeSpool } from "./helpers.js";
+import { acceptAll, allText, batchOf, clock, eventPosts, fakeFetch, makeHome, noRules, spoolEvent, writeSpool } from "./helpers.js";
 
 const servers: http.Server[] = [];
 afterEach(() => { for (const s of servers.splice(0)) s.close(); });
@@ -304,10 +304,10 @@ describe("heartbeat and idle exit (plan §6.5)", () => {
     const { home } = makeHome();
     const c = clock(Date.now());
     activeSession(home, c);
-    const f = fakeFetch(acceptAll);
+    const f = fakeFetch(noRules(acceptAll));
     const r = await runUploader({ glassboxHome: home, fetch: f.fn, ...c, heartbeatMs: 60_000, activeWindowMs: 10 * 60_000, idleExitMs: 10 * 60_000, pollMs: 5_000 });
     expect(r.status).toBe("done");
-    const beats = f.requests.flatMap((q) => batchOf(q).events).filter((e) => e.kind === "heartbeat");
+    const beats = eventPosts(f.requests).flatMap((q) => batchOf(q).events).filter((e) => e.kind === "heartbeat");
     expect(beats.length).toBeGreaterThanOrEqual(9);
     expect(beats.length).toBeLessThanOrEqual(11);
     expect(beats[0]!.sessionId).toBe("00000000-0000-4000-8000-0000000000aa");
