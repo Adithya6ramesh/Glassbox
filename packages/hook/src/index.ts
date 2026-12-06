@@ -11,4 +11,5 @@ export { summarize, summarizeCommand, summarizePath } from "./summary.js";
 export { classifySettingsChange, isBroadAllowRule, isDangerousEnvName, isGlassboxPlugin, MAX_SETTINGS_BYTES, parseSettingsBytes, type SettingsClassification, type SettingsLevel, type SettingsReason } from "./settings-classify.js";
 export { approveCurrentSettings, approvedSettingsBytes, approveIfUnchanged, hasSettingsSnapshot, listSettingsReviews, setAsideUntrustedSettingsState, settingsStateTrusted, type SettingsReview } from "./settings-guard.js";
 export { BURST_MAX, BURST_WINDOW_MS, checkSettings, confirmSettings, onConfigChange, readSettingsFile, SETTINGS_UNVERIFIED_REASON, settingsFiles, type CheckResult, type FileReader, type SettingsFile, type SettingsRecord, type SettingsScope } from "./settings-guard.js";
+export { nativeEd25519Verify } from "./ed25519-native.js";
 export { EMPTY_RULES_STATE, loadSavedRules, readRulesState, RULES_DIR, RULES_LOG_FILE, RULES_STATE_FILE, rulesDir, rulesFile, RulesState, type ChannelState, type SavedRules } from "./rules-cache.js";

@@ -75,3 +75,12 @@ jobs:
       - run: pnpm exec vitest run --project "hook (bundle)"
         env:
           GLASSBOX_HOOK_TARGET: bundle
+      # And again with a saved, signed copy of the baseline in every test home (checked with the
+      # native Ed25519 check on every call): every decision must be the same as without it.
+      - run: pnpm exec vitest run --project "hook (saved rules)"
+        env:
+          GLASSBOX_HOOK_RULES: saved
+      - run: pnpm exec vitest run --project "hook (bundle, saved rules)"
+        env:
+          GLASSBOX_HOOK_TARGET: bundle
+          GLASSBOX_HOOK_RULES: saved

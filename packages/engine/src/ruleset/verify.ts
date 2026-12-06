@@ -85,6 +85,11 @@ export function buildLoaded(payload: RulesetPayload, now: string, extra: Partial
 type Seen = Pick<LoadedRuleset, "revokedKeyIds">;
 export type Checked = { ok: false; result: LoadedRuleset } | { ok: true; payload: RulesetPayload; seen: Seen; minSequence: number; now: string };
 
+/** The built-in Ed25519 check: strict RFC 8032 (the same answers as Node's native one). */
+export function strictVerify(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array): boolean {
+  return ed25519.verify(signature, message, publicKey, { zip215: false });
+}
+
 /** Steps 1–5: size, envelope, who signed it, strict parse, schema. */
 export function checkSigned(envelope: Uint8Array | string, opts: LoadRulesetOptions): Checked {
   const no = (result: LoadedRuleset): Checked => ({ ok: false, result });
@@ -112,6 +117,9 @@ export function checkSigned(envelope: Uint8Array | string, opts: LoadRulesetOpti
     // needed. Revoked key ids are reported even when another signature is valid.
     const revoked = [...new Set(envOk.output.signatures.map((s) => s.keyId).filter((k) => REVOKED_KEY_IDS.includes(k)))];
     const seen = revoked.length > 0 ? { revokedKeyIds: revoked } : {};
+    // Strict RFC 8032 (zip215: false): canonical encodings only, and no small-order key or R, so a
+    // weak key can't "sign" anything. A host's faster check must give exactly the same answers.
+    const check = typeof opts?.verifySignature === "function" ? opts.verifySignature : strictVerify;
     let claimedTrusted = false;
     let unknown = false;
     const signed = envOk.output.signatures.some((s) => {
@@ -122,7 +130,7 @@ export function checkSigned(envelope: Uint8Array | string, opts: LoadRulesetOpti
       const sig = decodeBase64(s.sig);
       if (!sig || sig.length !== 64) return false;
       try {
-        return ed25519.verify(sig, message, key.publicKey);
+        return check(sig, message, key.publicKey) === true;
       } catch {
         return false;
       }

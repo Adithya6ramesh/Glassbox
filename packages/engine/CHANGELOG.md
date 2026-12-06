@@ -7,6 +7,18 @@
 
 ## 0.1.7 (unreleased)
 
+**Strict signatures, and a faster check supplied by the host** (2026-12-06)
+- Ruleset signatures are now checked as strict RFC 8032 Ed25519 (`zip215: false`): canonical
+  encodings only, and no small-order key or `R`. Before, the check followed the more permissive
+  ZIP-215 rules, under which a small-order key "signs" every message; our keys are normal keys
+  and our signing produces canonical signatures, so no real ruleset is affected.
+- New option `verifySignature` on `loadRuleset` and `verifyRuleset`: the host may supply the same
+  check, faster. The hook passes Node's native Ed25519 (under 1 ms; the built-in pure-JS check
+  costs about 40 ms on its first use in a fresh process). It is asked only about the trusted key
+  being checked, never widens which keys count, and any answer but `true` is a failed check.
+  `strictEd25519Verify` (from `@glassbox-ai/engine/ruleset-verify`) is the built-in check, for
+  parity tests.
+
 **A light ruleset check for every hook call** (2026-12-06)
 - New entry `@glassbox-ai/engine/ruleset-verify`: `verifyRuleset` (with `combineRulesets` and
   the key lists). It checks the envelope, who signed it (trusted, unknown or revoked key ids,
