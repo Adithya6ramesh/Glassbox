@@ -16,6 +16,7 @@ import * as v from "valibot";
 import { EMBEDDED_BASELINE } from "@glassbox-ai/engine";
 import { combineRulesets, verifyRuleset, type LoadedRuleset, type TrustedKey } from "@glassbox-ai/engine/ruleset-verify";
 import { RULES_MAX_BYTES, RulesNotice, type RulesChannel } from "@glassbox-ai/protocol";
+import { nativeEd25519Verify } from "./ed25519-native.js";
 
 export const RULES_DIR = "rules";
 export const RULES_STATE_FILE = "state.json";
@@ -119,7 +120,8 @@ export function loadSavedRules(home: string, now: string, trustedKeys?: readonly
     const r = readSafe(rulesFile(home, channel), RULES_MAX_BYTES);
     if (r.unsafe) reasons.add("rules-unsafe");
     if (r.text === null) return null;
-    const loaded = verifyRuleset(r.text, { minSequence: state.channels[channel]?.highwater ?? 0, now, ...(trustedKeys ? { trustedKeys } : {}) });
+    // Node's native Ed25519 check: the same answers as the engine's, without its ~40 ms first use.
+    const loaded = verifyRuleset(r.text, { minSequence: state.channels[channel]?.highwater ?? 0, now, verifySignature: nativeEd25519Verify, ...(trustedKeys ? { trustedKeys } : {}) });
     if (loaded.protectionDegraded) reasons.add(loaded.degradedCause === "downgrade" ? "rules-downgrade" : "rules-tampered");
     // "Needs a newer Glassbox" is quiet: it also happens after going back to an older Glassbox.
     else if (loaded.status !== "ok" && loaded.newerEngineNeeded === undefined) reasons.add("rules-refused");

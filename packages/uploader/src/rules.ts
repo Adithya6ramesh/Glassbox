@@ -21,7 +21,7 @@ import * as v from "valibot";
 import { ENGINE_VERSION } from "@glassbox-ai/engine";
 import { loadRuleset, type LoadedRuleset, type TrustedKey } from "@glassbox-ai/engine/ruleset";
 import { verifyRuleset } from "@glassbox-ai/engine/ruleset-verify";
-import { eventSessionId, HOOK_VERSION, readRulesState, RULES_LOG_FILE, RULES_STATE_FILE, rulesDir, rulesFile, ulid, type ChannelState, type RulesState } from "@glassbox-ai/hook";
+import { eventSessionId, HOOK_VERSION, nativeEd25519Verify, readRulesState, RULES_LOG_FILE, RULES_STATE_FILE, rulesDir, rulesFile, ulid, type ChannelState, type RulesState } from "@glassbox-ai/hook";
 import { EngineVersionParam, RULES_CHANNELS, RULES_MAX_BYTES, RULES_PATH, SpoolEvent, type RulesChannel, type RulesNotice } from "@glassbox-ai/protocol";
 import { check, ensureDir, log, readText, UnsafeState, writeAtomic } from "./state.js";
 
@@ -162,7 +162,8 @@ async function refresh(e: RulesEnv): Promise<void> {
     const got = await fetchChannel(e, channel, engine, prev);
     if (got.kind === "nothing") continue;
     const highwater = prev?.highwater ?? 0;
-    const r = loadRuleset(got.text, { minSequence: highwater, now, ...(e.trustedKeys ? { trustedKeys: e.trustedKeys } : {}) });
+    // The same native Ed25519 check as the hook, so the full and light checks always agree.
+    const r = loadRuleset(got.text, { minSequence: highwater, now, verifySignature: nativeEd25519Verify, ...(e.trustedKeys ? { trustedKeys: e.trustedKeys } : {}) });
     const j = judge(r, channel);
     if (j.save) {
       writeAtomic(rulesFile(e.home, channel), got.text);
@@ -179,7 +180,7 @@ async function refresh(e: RulesEnv): Promise<void> {
   for (const channel of RULES_CHANNELS) {
     const text = readText(rulesFile(e.home, channel), RULES_MAX_BYTES);
     if (text === null) continue;
-    const r = verifyRuleset(text, { minSequence: state.channels[channel]?.highwater ?? 0, now, ...(e.trustedKeys ? { trustedKeys: e.trustedKeys } : {}) });
+    const r = verifyRuleset(text, { minSequence: state.channels[channel]?.highwater ?? 0, now, verifySignature: nativeEd25519Verify, ...(e.trustedKeys ? { trustedKeys: e.trustedKeys } : {}) });
     if (r.status === "ok" && r.channel === channel && r.expired) {
       const n: RulesNotice = { channel, outcome: "expired", sequence: r.sequence };
       note(n, noticeKey(n, ""));

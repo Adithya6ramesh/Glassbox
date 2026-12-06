@@ -9,7 +9,11 @@
 //   - cold: each run uses a fresh copy of the installed files, as right after an install or
 //           update (new files: not in the OS file cache yet, scanned by antivirus on first
 //           read). A cold boot is not reproducible here and is not claimed.
-// Usage: node packages/hook/scripts/timing.mjs [--warm N] [--cold N] [--json out.json]
+// Saved rules: --rules <signed envelope file> puts a copy in the throwaway home's rules folder
+// (as the uploader would have saved it), so every run checks that file (the light check, with the
+// native Ed25519 check). Only a ruleset signed by a key this engine trusts runs the signature check
+// itself; any other file is refused before it. Without --rules: no saved rules.
+// Usage: node packages/hook/scripts/timing.mjs [--warm N] [--cold N] [--json out.json] [--rules file]
 // The hook writes its state into a throwaway folder (--home), never into ~/.glassbox.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -33,6 +37,7 @@ const ENTRY = opt("--entry", "main.js");
 const FILE = opt("--file", "");
 // --gate <baseline.json> fails the run when start-up regressed (see timing-gate.mjs).
 const GATE = opt("--gate", "");
+const RULES = opt("--rules", "");
 
 const hookDir = fileURLToPath(new URL("..", import.meta.url));
 const MAIN = FILE ? path.resolve(FILE) : path.join(hookDir, "dist", ENTRY);
@@ -45,6 +50,15 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), "gbx-hook-timing-"));
 const home = path.join(work, "home");
 const project = path.join(home, "proj");
 fs.mkdirSync(project, { recursive: true });
+let rulesNote = "no saved rules";
+if (RULES) {
+  const text = fs.readFileSync(RULES, "utf8");
+  const channel = JSON.parse(Buffer.from(JSON.parse(text).payload, "base64").toString("utf8")).channel;
+  if (channel !== "baseline" && channel !== "private") throw new Error("--rules: not a signed ruleset envelope");
+  fs.mkdirSync(path.join(home, ".glassbox", "rules"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(home, ".glassbox", "rules", `${channel}.json`), text, { mode: 0o600 });
+  rulesNote = `saved ${channel} ruleset (${path.basename(RULES)})`;
+}
 
 let n = 0;
 const base = () => ({ session_id: "00000000-0000-4000-8000-000000000001", transcript_path: "", cwd: project, permission_mode: "default", effort: { level: "medium" } });
@@ -138,7 +152,7 @@ for (const name of COLD > 0 ? ["pre-allow", "pre-deny"] : []) {
 const env = { platform: process.platform, arch: process.arch, node: process.version, cpus: os.cpus().length, cpu: os.cpus()[0]?.model ?? "?" };
 const f = (x) => x.toFixed(1);
 const lines = [
-  `Hook timing via ${FILE ? path.basename(MAIN) + " (standalone)" : ENTRY} (ms, wall clock per hook process, parent-measured) on ${env.platform}/${env.arch}, Node ${env.node}, ${env.cpus}× ${env.cpu}`,
+  `Hook timing via ${FILE ? path.basename(MAIN) + " (standalone)" : ENTRY} (ms, wall clock per hook process, parent-measured), ${rulesNote}, on ${env.platform}/${env.arch}, Node ${env.node}, ${env.cpus}× ${env.cpu}`,
   "",
   "| scenario | n | p50 | p95 | p99 | max |",
   "|---|---|---|---|---|---|",
