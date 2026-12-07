@@ -368,4 +368,11 @@ export interface LoadRulesetOptions {
   now: string;
   /** Test/dev only. Production callers must not pass this; the embedded keys apply. */
   trustedKeys?: readonly TrustedKey[];
+  /**
+   * The same Ed25519 check, done faster by the host (the hook passes Node's native one: the
+   * built-in pure-JS check costs about 40 ms on its first use in a fresh process). It must be
+   * strict RFC 8032 verification, accepting and refusing exactly what the built-in check does
+   * (parity is tested); it never changes which keys are trusted. Throwing counts as a failed check.
+   */
+  verifySignature?: (signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array) => boolean;
 }
