@@ -13,6 +13,7 @@ import * as v from "valibot";
 import { ENGINE_VERSION, redact, type TrustedKey } from "@glassbox-ai/engine";
 import { eventSessionId, HOOK_VERSION, ulid } from "@glassbox-ai/hook";
 import { DeviceToken, EventBatch, EventBatchResponse, isPlainRecord, LIMITS, ServerUrl, SpoolEvent } from "@glassbox-ai/protocol";
+import { keepHistory } from "./history.js";
 import { refreshRules, RULES_EVERY_MS } from "./rules.js";
 import { check, ensureDir, log, readJson, readText, removeFile, UnsafeState, writeAtomic } from "./state.js";
 
@@ -87,6 +88,7 @@ export async function runUploader(env: UploaderEnv): Promise<UploaderResult> {
       for (let left = ms; left > 0; left -= 60_000) { await sleep(Math.min(left, 60_000)); refresh(); }
     };
 
+    keepHistory(home, [], now()); // prune: old events go even when nothing new is sent
     let backoff = 0;
     let failures = 0;
     let lastBusy = now();
@@ -95,7 +97,7 @@ export async function runUploader(env: UploaderEnv): Promise<UploaderResult> {
     for (;;) {
       refresh();
       result.invalid += fillOutbox(home);
-      const sent = await sendOutbox(home, url, token, fetchFn, result);
+      const sent = await sendOutbox(home, url, token, fetchFn, result, now);
       if (sent.kind === "revoked") {
         writeAtomic(path.join(home, "revoked.json"), JSON.stringify({ at: new Date(now()).toISOString() }));
         log(home, { event: "revoked" });
@@ -269,7 +271,7 @@ function hasWork(home: string): boolean {
 
 // ── Outbox → server ────────────────────────────────────────────────────────────────────────
 
-async function sendOutbox(home: string, url: string, token: string, fetchFn: typeof fetch, result: UploaderResult): Promise<SendResult> {
+async function sendOutbox(home: string, url: string, token: string, fetchFn: typeof fetch, result: UploaderResult, now: () => number): Promise<SendResult> {
   const outbox = path.join(home, "outbox");
   if (check(outbox, "dir") === "missing") return { kind: "ok" };
   for (let guard = 0; guard < 10_000; guard++) {
@@ -283,6 +285,7 @@ async function sendOutbox(home: string, url: string, token: string, fetchFn: typ
       case "ok":
         log(home, { event: "sent", accepted: r.response.accepted, duplicates: r.response.duplicates, rejected: r.response.rejected.map((x) => x.code).slice(0, 50) });
         result.sent += batch.output.events.length;
+        keepHistory(home, batch.output.events, now()); // before the batch is removed: a crash in between repeats an entry (deduped by eventId), never loses one
         removeFile(file);
         continue;
       case "split": {

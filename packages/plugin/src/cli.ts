@@ -5,29 +5,20 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { allowCommand, doctorCommand, hardenedCommand, installCommand, loginCommand, logoutCommand, modeCommand, statusCommand, tailCommand, uninstallCommand, type Deps } from "./commands.js";
 import { messages } from "./messages.js";
 import { readAncestors } from "./process-tree.js";
+import { makePrompter } from "./prompt.js";
 import { confirmSettingsCommand, restoreSettingsCommand, type CliCtx } from "./settings-commands.js";
 
-const PROMPT_TIMEOUT_MS = 120_000;
 const pluginDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const pkg = JSON.parse(fs.readFileSync(path.join(pluginDir, "package.json"), "utf8")) as { version: string };
 const platform = process.platform === "win32" ? "win32" : process.platform === "darwin" ? "darwin" : "linux";
 
 
-async function prompt(text: string): Promise<string | null> {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-  try {
-    return await rl.question(text, { signal: AbortSignal.timeout(PROMPT_TIMEOUT_MS) });
-  } catch {
-    return null;
-  } finally {
-    rl.close();
-  }
-}
+/** One terminal reader for the second lock's code; closed when the check is over (prompt.ts). */
+const prompter = makePrompter(process.stdin, process.stdout);
 
 function claude(args: string[]): { status: number; stdout: string; stderr: string } {
   // On Windows `claude` may be a .cmd shim, which needs a shell; refuse arguments it would expand.
@@ -47,7 +38,8 @@ const ctx: CliCtx = {
   stdoutIsTTY: process.stdout.isTTY === true,
   ancestors: () => readAncestors(),
   write: (s) => { process.stdout.write(s); },
-  prompt,
+  prompt: prompter.ask,
+  endPrompt: prompter.close,
 };
 /** `node` from PATH, as Claude Code runs the hooks. */
 function node(args: string[], input: string, timeoutMs: number): { status: number | null; stdout: string; timedOut: boolean } {

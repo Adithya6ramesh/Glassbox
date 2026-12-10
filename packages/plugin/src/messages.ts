@@ -239,7 +239,7 @@ export const messages = {
     deleted: "deleted",
   },
 
-  uninstallDone: () => `Glassbox is removed from Claude Code. Your Glassbox folder (~/.glassbox) is still there; delete it yourself if you no longer need it.\n`,
+  uninstallDone: () => `Glassbox is removed from Claude Code, and its history of sent events is deleted. Your Glassbox folder (~/.glassbox) is still there; delete it yourself if you no longer need it.\n`,
 
   usage: (version: string) => `glassbox ${version}
 

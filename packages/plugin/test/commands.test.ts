@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { hasSettingsSnapshot, runHook, type HookEnv } from "@glassbox-ai/hook";
+import { HISTORY_FILE, keepHistory } from "@glassbox-ai/uploader";
 import {
   doctorCommand, hardenedCommand, hardenedSteps, installCommand, loginCommand, logoutCommand, managedSettings, MANAGED_PLUGIN_DIR, modeCommand,
   PLUGIN_ID, statusCommand, tailLines, uninstallCommand, versionAtLeast, type Deps,
@@ -346,6 +347,37 @@ describe("mode, status, tail, doctor, uninstall", () => {
     expect(await uninstallCommand(ctx(s), d)).toBe(0);
     expect(d.claudeCalls).toContainEqual(["plugin", "uninstall", PLUGIN_ID, "--scope", "user"]);
     expect(JSON.parse(fs.readFileSync(s.userSettings, "utf8"))).toEqual({ model: "x", extraKnownMarketplaces: { other: {} } });
+  });
+
+  // Step 5 finding F-1: once paired, sent events left the spool and outbox, and tail showed nothing.
+  const uploaded = (s: ReturnType<typeof setup>) => {
+    runHook("pre", JSON.stringify({ session_id: "00000000-0000-4000-8000-0000000000d2", transcript_path: "", cwd: s.project, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "npm --version", description: "v" }, tool_use_id: "toolu_H1" }), s.hook);
+    const spool = path.join(s.hook.glassboxHome, "spool");
+    const events = fs.readdirSync(spool).filter((n) => n.endsWith(".jsonl")).flatMap((n) => fs.readFileSync(path.join(spool, n), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>));
+    keepHistory(s.hook.glassboxHome, events); // as the uploader does once the server accepted them
+    return { events, spool };
+  };
+
+  it("F-1: tail shows events that were already sent (the local history), once each, even while copies are still in the spool", () => {
+    const s = setup();
+    const { spool } = uploaded(s);
+    expect(tailLines(s.hook.glassboxHome).filter((l) => /Bash\s+npm --version/.test(l))).toHaveLength(1); // history + spool: one line
+    for (const n of fs.readdirSync(spool)) fs.rmSync(path.join(spool, n)); // sent: the spool is empty
+    expect(tailLines(s.hook.glassboxHome).filter((l) => /Bash\s+npm --version/.test(l))).toHaveLength(1);
+  });
+
+  it("F-1: uninstall deletes the local history of sent events (not without the code)", async () => {
+    const s = setup();
+    uploaded(s);
+    const file = path.join(s.hook.glassboxHome, HISTORY_FILE);
+    expect(fs.existsSync(file)).toBe(true);
+    const d = deps(s);
+    expect(await uninstallCommand(ctx(s, { typed: [null] }), d)).toBe(1);
+    expect(fs.existsSync(file)).toBe(true);
+    const c = ctx(s);
+    expect(await uninstallCommand(c, d)).toBe(0);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(c.out).toContain("its history of sent events is deleted");
   });
 });
 

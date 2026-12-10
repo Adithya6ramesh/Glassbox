@@ -9,6 +9,7 @@ import * as v from "valibot";
 import { HARD_FLOOR_TAGS, type ActionTag } from "@glassbox-ai/engine";
 import { approveIfUnchanged, hasSettingsSnapshot, loadSavedRules, RULES_LOG_FILE, rulesDir, rulesFile, listSettingsReviews, parseSettingsBytes, readLastApproved, readSettingsFile, setAsideUntrustedSettingsState, settingsFiles } from "@glassbox-ai/hook";
 import { isPlainRecord, PairPollResponse, PairStartResponse, PreToolUseOutput, RulesLogEntry, ServerUrl, SpoolEvent, type PairStartRequest } from "@glassbox-ai/protocol";
+import { HISTORY_FILE, readHistory } from "@glassbox-ai/uploader";
 import { checkOwnerOnly, makeOwnerOnly } from "./acl.js";
 import { shown } from "./display.js";
 import { confirmHuman } from "./human.js";
@@ -416,9 +417,12 @@ export function tailLines(home: string, n = 30): string[] {
       for (const r of raw) { const p = v.safeParse(SpoolEvent, r); if (p.success) events.push(p.output); }
     }
   }
+  // Events already sent: the local history (F-1; same metadata, no content). One line per eventId.
+  const seen = new Set<string>();
+  const all = [...readHistory(home), ...events].filter((e) => !seen.has(e.eventId) && (seen.add(e.eventId), true));
   // Rules notices come from the rules log (it keeps them after they are sent); their spooled copies are skipped.
   const rows: { ts: string; line: string }[] = rulesLog(home).map((r) => ({ ts: r.ts, line: `${r.ts.slice(11, 19)}  ${"rules".padEnd(12)} ${shown(rulesNoticeText(r), 200)}` }));
-  for (const e of events) if (e.kind !== "rules") rows.push({ ts: e.ts, line: eventLine(e) });
+  for (const e of all) if (e.kind !== "rules" && e.kind !== "heartbeat") rows.push({ ts: e.ts, line: eventLine(e) });
   rows.sort((a, b) => a.ts.localeCompare(b.ts));
   return rows.slice(-n).map((r) => r.line);
 }
@@ -607,6 +611,7 @@ export async function uninstallCommand(c: CliCtx, d: Deps): Promise<number> {
     }
   } catch { /* leave it */ }
   if (fs.existsSync(gb(c, "device.key"))) await revokeAndDelete(c, d);
+  fs.rmSync(gb(c, HISTORY_FILE), { force: true }); // the local history of sent events (a link is removed, never followed)
   c.write(messages.uninstallDone());
   return 0;
 }
