@@ -111,14 +111,19 @@ export function classifyBuiltin(toolName: string, args: unknown, t: ToolCtx): Ac
       if (p !== undefined) readPath(p, acc, t, false);
     }
     if (name === "grep") {
+      // A content search opens the files it searches. From a folder holding a Glassbox key
+      // (the home folder) it is allowed only with a file filter that can't match the key (F-4).
       const p = str("path") ?? (t.pctx.cwd ?? ".");
-      readPath(p, acc, t, true);
       const g = str("glob");
-      if (g && globCoversProtectedRead(g, p, t.pctx)) acc.protect("CP-SELF-002", "searches Glassbox credential files");
+      const np = normalizePath(p, t.pctx);
+      if (isProtectedRead(np, t.pctx)) acc.protect("CP-SELF-002", "reads a Glassbox credential file");
+      else if (coversProtectedRead(np, t.pctx) && (g === undefined || g.length === 0)) acc.protect("CP-SELF-002", "searches the contents of a folder that holds your Glassbox key. Search a project folder instead, or add a file filter (glob) such as *.txt");
+      else if (g && globCoversProtectedRead(g, p, t.pctx, false)) acc.protect("CP-SELF-002", "searches files that could include your Glassbox key. Use a file filter that can't match *.key files, or search a project folder");
+      else readPath(p, acc, t, false);
     }
     if (name === "glob") {
       const pattern = str("pattern") ?? "";
-      if (globCoversProtectedRead(pattern, str("path") ?? null, t.pctx)) acc.protect("CP-SELF-002", "lists Glassbox credential files");
+      if (globCoversProtectedRead(pattern, str("path") ?? null, t.pctx)) acc.protect("CP-SELF-002", "lists files that could include your Glassbox key. Use a pattern that can't match *.key files, or search a project folder");
     }
     return acc;
   }
