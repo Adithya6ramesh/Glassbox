@@ -228,14 +228,92 @@ export function coversProtectedRead(np: NormPath, ctx: PathCtx): boolean {
   });
 }
 
-/** A glob pattern (e.g. Glob tool) that could match a protected-read path. */
-export function globCoversProtectedRead(pattern: string, base: string | null, ctx: PathCtx): boolean {
-  const full = base ? `${trimEndChars(base, "\\/")}/${pattern}` : pattern;
-  const literalPrefix = full.split(/[*?[{]/)[0] ?? "";
-  const np = normalizePath(literalPrefix.length > 0 ? literalPrefix : ".", ctx);
-  if (coversProtectedRead(np, ctx)) return true;
-  const lower = full.toLowerCase();
-  return lower.includes(".glassbox") || (lower.includes("*.key") && np.path !== null && coversProtectedRead(np, ctx));
+// Searches (Glob, Grep's file filter) that start in a folder holding a read-protected file
+// (F-4, Step 5): the home folder holds ~/.glassbox/*.key, so blocking every search that starts
+// there blocked `**/node.txt` too. A search is allowed when the pattern provably can't name a
+// protected file: checked on the pattern's last segment only, conservatively (anything unclear
+// counts as "could").
+
+/** Characters that let a glob segment match more than its literal text (or end it, in a list). */
+const GLOB_SPECIAL = /[*?[\]{}()!+@|,:\s]/;
+
+/** Split a pattern list on commas and whitespace outside braces ("*.ts,*.key", "*.ts *.key"). */
+function patternParts(pattern: string): string[] {
+  const out: string[] = [];
+  let depth = 0, cur = "";
+  for (const ch of pattern) {
+    if (ch === "{") depth++;
+    else if (ch === "}" && depth > 0) depth--;
+    if (depth === 0 && (ch === "," || /\s/.test(ch))) { out.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  out.push(cur);
+  return out.filter((p) => p.length > 0);
+}
+
+/** What a protected file's name looks like: any name ending ".key", or one exact name. */
+type ProtectedName = { endsWith: string } | { exact: string };
+
+/** Could one part of a pattern name a file called like `n`? */
+function partCouldMatch(part: string, names: ProtectedName[]): boolean {
+  if (part.startsWith("!") || part.startsWith("^")) return true; // a negated filter matches everything else
+  const segs = part.split(/[\\/]/);
+  if (segs.some((s) => s === "." || s === "..")) return true;
+  const last = (segs[segs.length - 1] ?? "").toLowerCase();
+  if (last.length === 0) return true;
+  let k = last.length - 1;
+  while (k >= 0 && !GLOB_SPECIAL.test(last[k] as string)) k--;
+  const literal = k < 0; // no wildcard at all: the name is exactly `last`
+  const tail = last.slice(k + 1); // every matched name ends with this
+  return names.some((n) => {
+    if ("exact" in n) return literal ? last === n.exact : n.exact.endsWith(tail);
+    if (literal) return last.endsWith(n.endsWith);
+    return tail.endsWith(n.endsWith) || n.endsWith.endsWith(tail);
+  });
+}
+
+/** Read-protected file names at or below `root` (normalized, no trailing slash). */
+function protectedNamesUnder(root: string, ctx: PathCtx): ProtectedName[] {
+  const out: ProtectedName[] = [];
+  for (const e of readProtectedEntries(ctx)) {
+    const star = e.p.endsWith("/*.key");
+    const target = star ? e.p.slice(0, -6) : e.p;
+    const inside = root === "" || root === "/" || target === root || target.startsWith(root + "/");
+    if (!inside) continue;
+    out.push(star ? { endsWith: ".key" } : { exact: (target.slice(target.lastIndexOf("/") + 1)).toLowerCase() });
+  }
+  return out;
+}
+
+/**
+ * Could a search pattern reach a read-protected file (~/.glassbox/*.key, glassboxSecretPaths)?
+ * `anchored`: Glob patterns are matched from their literal folder prefix; Grep's file filter
+ * (ripgrep --glob) matches file names anywhere below the search folder, so it is checked
+ * against everything below `base`.
+ */
+export function globCoversProtectedRead(pattern: string, base: string | null, ctx: PathCtx, anchored = true): boolean {
+  const readings: string[] = [base ? `${trimEndChars(base, "\\/")}/${pattern}` : pattern];
+  if (base && /^([\\/]|~|[A-Za-z]:)/.test(pattern)) readings.push(pattern); // an absolute pattern may ignore `base`
+  return readings.some((full) => {
+    if (full.toLowerCase().includes(".glassbox")) return true;
+    let rootRaw: string;
+    if (anchored) {
+      const beforeWild = full.split(/[*?[{,!\s]/)[0] ?? ""; // a list or a negation also ends the literal part
+      const cut = Math.max(beforeWild.lastIndexOf("/"), beforeWild.lastIndexOf("\\"));
+      rootRaw = beforeWild.length === full.length ? full : cut >= 0 ? beforeWild.slice(0, cut + 1) : ".";
+      if (rootRaw.length === 0) rootRaw = ".";
+    } else {
+      rootRaw = base ?? ".";
+    }
+    const np = normalizePath(rootRaw, ctx);
+    if (isProtectedRead(np, ctx)) return true;
+    if (!coversProtectedRead(np, ctx)) return false;
+    if (np.path === null) return true; // only partly known: assume the worst
+    const names = protectedNamesUnder(trimEndChars(np.path, "/"), ctx);
+    if (names.length === 0) return true; // covered by something this check doesn't model
+    const tailPattern = anchored ? full.slice(rootRaw === "." ? 0 : rootRaw.length) : pattern;
+    return patternParts(tailPattern).some((p) => partCouldMatch(p, names)) || patternParts(tailPattern).length === 0;
+  });
 }
 
 // ── Sensitive (reads) ────────────────────────────────────────────────────
