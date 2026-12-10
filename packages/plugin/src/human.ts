@@ -25,6 +25,8 @@ export interface HumanCheckEnv {
   write: (text: string) => void;
   /** Show `text` and read one line typed at the terminal; null on end of input or timeout. */
   prompt: (text: string) => Promise<string | null>;
+  /** Called once the code check is over, to release the terminal (prompt.ts). */
+  endPrompt?: () => void;
   randomCode?: () => string;
 }
 
@@ -73,10 +75,14 @@ export async function confirmHuman(e: HumanCheckEnv, command: string): Promise<H
     return { ok: false, reason: "agent-ancestor" };
   }
   const code = (e.randomCode ?? newCode)();
-  for (let i = 0; i < ATTEMPTS; i++) {
-    const typed = await e.prompt(messages.codePrompt(code, i));
-    if (typed === null) break;
-    if (typed.replace(/\s+/g, "").toUpperCase() === code) return { ok: true };
+  try {
+    for (let i = 0; i < ATTEMPTS; i++) {
+      const typed = await e.prompt(messages.codePrompt(code, i));
+      if (typed === null) break;
+      if (typed.replace(/\s+/g, "").toUpperCase() === code) return { ok: true };
+    }
+  } finally {
+    e.endPrompt?.();
   }
   e.write(messages.wrongCode());
   return { ok: false, reason: "wrong-code" };
